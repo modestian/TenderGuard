@@ -12,3 +12,5 @@ backend/storage/uploads/*
 *.tsbuildinfo
 材料/excel/*.xlsx
 材料/excel/tests/
+材料/*.xlsx
+.tmp-ui/

@@ -15,6 +15,10 @@ const sectionFilter = ref("all");
 const expanded = reactive({});
 const activeView = ref("home");
 const smartReady = computed(() => !!smartTender.value && !!smartBid.value);
+const isExcel = computed(() => smartResult.value?.kind === "excel");
+const smartFileExt = computed(() => smartTender.value?.name.toLowerCase().endsWith(".xlsx") ? "xlsx" : "docx");
+const smartLoadingText = computed(() => smartFileExt.value === "xlsx" ? "正在逐个工作表比对单元格、公式、格式与图片，请稍候…" : "正在自动定位格式章节、拆分章节结构并逐段比对我方文件，请稍候…");
+function fileKind(file) { return file && file.name.toLowerCase().endsWith(".xlsx") ? "xlsx" : "docx"; }
 function goView(view) {
     if ((view === "compare" || view === "risks") && !smartResult.value)
         return;
@@ -35,7 +39,7 @@ const sevLabel = { critical: "严重", manual_review: "复核", info: "提示" }
 const sevType = { critical: "danger", manual_review: "warning", info: "info" };
 const statusText = { queued: "排队中", running: "检测中", completed: "已完成", failed: "失败", critical: "严重风险", review_required: "需人工复核", no_configured_rule_violation: "未发现违规", manual_review: "人工复核", info: "提示", filled: "已填写", unchanged: "未改动", extra: "模板外新增", missing: "章节缺失" };
 function cnStatus(s) { return statusText[s] || s || "—"; }
-const ruleLabels = { ADDED_CONTENT: "新增段落", EXTRA_BID_SECTION: "模板外章节", EXTRA_TABLE_ADDED: "新增表格", FIXED_TEXT_CHANGED: "固定文字改动", FORMAT_OR_LAYOUT_CHANGED: "排版格式差异", IMAGE_OR_SEAL_ADDED: "图片/签章增加", IMAGE_OR_SEAL_MISSING: "图片/签章缺失", PARAGRAPH_EXTRA_TEXT: "段落额外文字", SECTION_TITLE_CHANGED: "章节标题改动", SECTION_TITLE_OPTION_CHANGED: "标题选项填写", TABLE_ROW_OR_HEADER_CHANGED: "表格行/表头改动", TABLE_STRUCTURE_CHANGED: "表格结构变化", TEMPLATE_ITEM_REWRITTEN: "模板条目改写", TEMPLATE_SECTION_MISSING: "模板章节缺失", TEMPLATE_TABLE_MISSING: "模板表格缺失", TEMPLATE_TEXT_MISSING: "模板文字缺失" };
+const ruleLabels = { ADDED_CONTENT: "新增段落", EXTRA_BID_SECTION: "模板外章节", EXTRA_TABLE_ADDED: "新增表格", FIXED_TEXT_CHANGED: "固定文字改动", FORMAT_OR_LAYOUT_CHANGED: "排版格式差异", IMAGE_OR_SEAL_ADDED: "图片/签章增加", IMAGE_OR_SEAL_MISSING: "图片/签章缺失", PARAGRAPH_EXTRA_TEXT: "段落额外文字", SECTION_TITLE_CHANGED: "章节标题改动", SECTION_TITLE_OPTION_CHANGED: "标题选项填写", TABLE_ROW_OR_HEADER_CHANGED: "表格行/表头改动", TABLE_STRUCTURE_CHANGED: "表格结构变化", TEMPLATE_ITEM_REWRITTEN: "模板条目改写", TEMPLATE_SECTION_MISSING: "模板章节缺失", TEMPLATE_TABLE_MISSING: "模板表格缺失", TEMPLATE_TEXT_MISSING: "模板文字缺失", TABLE_FIXED_CELL_CHANGED: "表格固定单元格改动", TABLE_FIXED_CELL_CLEARED: "表格固定单元格被清空", SHEET_MISSING: "模板工作表缺失", EXTRA_SHEET: "模板外工作表", SHEET_ORDER_CHANGED: "工作表顺序变化", SHEET_STATE_CHANGED: "工作表可见状态变化", SHEET_PROTECTION_CHANGED: "工作表保护状态变化", MERGED_RANGES_CHANGED: "合并单元格变化", PRINT_AREA_CHANGED: "打印区域变化", PAGE_SETUP_CHANGED: "页面设置变化", FIXED_CELL_CHANGED: "固定单元格内容改动", FIXED_CELL_CLEARED: "固定单元格内容被清空", MIXED_TEXT_FILLED: "混合文本填写", FORMULA_CHANGED: "公式改动", CELL_STYLE_CHANGED: "单元格格式改动", FILLED_CELL_STYLE_CHANGED: "填写单元格格式变化", ROW_HEIGHT_CHANGED: "行高变化", COLUMN_WIDTH_CHANGED: "列宽变化", ORIGINAL_IMAGE_REMOVED: "原有图片/签章缺失", IMAGE_ADDED: "新增图片/签章", EXTRA_CELL_CONTENT: "模板外新增内容", EXTERNAL_LINK_TARGET_CHANGED: "外部链接目标变化", EXTERNAL_LINK_PATH_REWRITTEN: "外部链接路径重写", OOXML_FEATURE_INVENTORY_CHANGED: "工作簿对象数量变化", OOXML_FEATURE_PARTS_REVIEW: "工作簿对象部件变化" };
 function ruleText(id) { return ruleLabels[id] || "规则核对"; }
 function pickFile(which, event) {
     const target = event.target;
@@ -48,8 +52,9 @@ function dropFile(which, event) {
         setSmartFile(which, file);
 }
 function setSmartFile(which, file) {
-    if (file && !file.name.toLowerCase().endsWith(".docx")) {
-        smartError.value = "请选择 DOCX 格式的文档文件";
+    const lower = file?.name.toLowerCase() || "";
+    if (file && !lower.endsWith(".docx") && !lower.endsWith(".xlsx")) {
+        smartError.value = "请选择 DOCX 或 XLSX 格式的文件";
         return;
     }
     if (which === "tender")
@@ -61,6 +66,10 @@ function setSmartFile(which, file) {
 async function startSmartDetect() {
     if (!smartReady.value || smartBusy.value)
         return;
+    if (fileKind(smartTender.value) !== fileKind(smartBid.value)) {
+        smartError.value = "请上传同类型的两个文件：两份 DOCX，或两份 XLSX";
+        return;
+    }
     smartBusy.value = true;
     smartError.value = "";
     smartResult.value = null;
@@ -69,7 +78,8 @@ async function startSmartDetect() {
         const fd = new FormData();
         fd.append("tender_file", smartTender.value);
         fd.append("bid_file", smartBid.value);
-        const { data } = await api.post("/smart/word-detect", fd, { timeout: 600000 });
+        const endpoint = fileKind(smartTender.value) === "xlsx" ? "/smart/excel-detect" : "/smart/word-detect";
+        const { data } = await api.post(endpoint, fd, { timeout: 600000 });
         smartResult.value = data.result;
         smartJobId.value = data.job_id;
         for (const k of Object.keys(expanded))
@@ -181,6 +191,16 @@ onMounted(() => window.addEventListener("scroll", onAlignedScroll, { passive: tr
 onUnmounted(() => { window.removeEventListener("scroll", onAlignedScroll); if (scrollRaf)
     cancelAnimationFrame(scrollRaf); });
 function rowClass(r) { return `row-${r.status || r.type}`; }
+function sheetGridStyle(r) {
+    const weights = Array.isArray(r.col_weights) && r.col_weights.length ? r.col_weights : Array.from({ length: Number(r.cols) || 1 }, () => 1);
+    return { gridTemplateColumns: weights.map((w) => `${w}fr`).join(" ") };
+}
+function cellStyle(c) {
+    const span = Number(c.span) || 1;
+    if (c.col)
+        return { gridColumn: `${c.col} / span ${span}` };
+    return span > 1 ? { gridColumn: `span ${span}` } : undefined;
+}
 function assetUrl(url) { return /^(https?:|data:)/i.test(url) ? url : `http://127.0.0.1:8000${url}`; }
 debugger; /* PartiallyEnd: #3632/scriptSetup.vue */
 const __VLS_ctx = {};
@@ -200,10 +220,29 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.d
 });
 __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
     ...{ class: "mark" },
+    'aria-hidden': "true",
+});
+__VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
+    viewBox: "0 0 24 24",
+    width: "18",
+    height: "18",
+    fill: "none",
+    stroke: "currentColor",
+    'stroke-width': "1.8",
+    'stroke-linecap': "round",
+    'stroke-linejoin': "round",
+});
+__VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+    d: "M6 3.5h7.5L18 8v12.5H6z",
+});
+__VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+    d: "M13.5 3.5V8H18",
+});
+__VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+    d: "M9 14.2l2.1 2.1L15 11.6",
 });
 __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
 __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
-__VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
 __VLS_asFunctionalElement(__VLS_intrinsicElements.nav, __VLS_intrinsicElements.nav)({
     ...{ class: "main-nav" },
 });
@@ -222,6 +261,7 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.button, __VLS_intrinsicElement
     ...{ class: ({ active: __VLS_ctx.activeView === 'compare' }) },
     disabled: (!__VLS_ctx.smartResult),
 });
+(__VLS_ctx.isExcel ? "工作表对照" : "章节对照");
 __VLS_asFunctionalElement(__VLS_intrinsicElements.button, __VLS_intrinsicElements.button)({
     ...{ onClick: (...[$event]) => {
             __VLS_ctx.goView('risks');
@@ -251,6 +291,9 @@ if (__VLS_ctx.activeView === 'home') {
         ...{ class: "smart-head" },
     });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+        ...{ class: "eyebrow" },
+    });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.h2, __VLS_intrinsicElements.h2)({});
     __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
     if (__VLS_ctx.smartError) {
@@ -307,9 +350,12 @@ if (__VLS_ctx.activeView === 'home') {
         ...{ class: "smart-drop" },
         ...{ class: ({ active: __VLS_ctx.smartDrag === 'tender', filled: !!__VLS_ctx.smartTender }) },
     });
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+        ...{ class: "drop-kicker" },
+    });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
     __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
-    (__VLS_ctx.smartTender ? __VLS_ctx.smartTender.name : "含“投标/响应文件格式”章节的 DOCX 文件");
+    (__VLS_ctx.smartTender ? __VLS_ctx.smartTender.name : "含“投标/响应文件格式”章节的 DOCX，或报价/格式 XLSX 文件");
     __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
         ...{ class: "drop-action" },
     });
@@ -321,7 +367,7 @@ if (__VLS_ctx.activeView === 'home') {
                 __VLS_ctx.pickFile('tender', $event);
             } },
         type: "file",
-        accept: ".docx",
+        accept: ".docx,.xlsx",
     });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
         ...{ class: "smart-vs" },
@@ -345,9 +391,12 @@ if (__VLS_ctx.activeView === 'home') {
         ...{ class: "smart-drop" },
         ...{ class: ({ active: __VLS_ctx.smartDrag === 'bid', filled: !!__VLS_ctx.smartBid }) },
     });
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+        ...{ class: "drop-kicker" },
+    });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
     __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
-    (__VLS_ctx.smartBid ? __VLS_ctx.smartBid.name : "已填写完成的 DOCX 投标文件");
+    (__VLS_ctx.smartBid ? __VLS_ctx.smartBid.name : "已填写完成的 DOCX 或 XLSX 投标文件");
     __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
         ...{ class: "drop-action" },
     });
@@ -359,7 +408,7 @@ if (__VLS_ctx.activeView === 'home') {
                 __VLS_ctx.pickFile('bid', $event);
             } },
         type: "file",
-        accept: ".docx",
+        accept: ".docx,.xlsx",
     });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
         ...{ class: "smart-actions" },
@@ -426,6 +475,7 @@ if (__VLS_ctx.activeView === 'home') {
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.i, __VLS_intrinsicElements.i)({});
         __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+        (__VLS_ctx.smartLoadingText);
     }
 }
 else if (__VLS_ctx.activeView === 'compare') {
@@ -444,6 +494,7 @@ else if (__VLS_ctx.activeView === 'compare') {
             ...{ class: "preview-head" },
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.h3, __VLS_intrinsicElements.h3)({});
+        (__VLS_ctx.isExcel ? "工作表对照" : "章节对照");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "preview-tools" },
         });
@@ -453,12 +504,14 @@ else if (__VLS_ctx.activeView === 'compare') {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.i, __VLS_intrinsicElements.i)({
             ...{ class: "seg-swatch fill" },
         });
+        (__VLS_ctx.isExcel ? "填写/新增单元格" : "【】内可填写/填写值");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
             ...{ class: "seg-legend" },
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.i, __VLS_intrinsicElements.i)({
             ...{ class: "seg-swatch bad" },
         });
+        (__VLS_ctx.isExcel ? "固定内容或格式异常" : "固定文字异常");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "aligned-scroll" },
         });
@@ -466,7 +519,9 @@ else if (__VLS_ctx.activeView === 'compare') {
             ...{ class: "aligned-header" },
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+        (__VLS_ctx.isExcel ? "招标模板工作表（原文）" : "招标文件格式章节（原文）");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+        (__VLS_ctx.isExcel ? "我方投标工作簿（对应内容）" : "我方投标文件（对应内容）");
         for (const [sec] of __VLS_getVForSourceType((__VLS_ctx.alignedSections))) {
             ('al-' + sec.id);
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
@@ -561,6 +616,66 @@ else if (__VLS_ctx.activeView === 'compare') {
                         (r.note);
                     }
                 }
+                else if (r.type === 'sheet_row') {
+                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                        ...{ class: "aligned-row sheet-row" },
+                        ...{ class: (__VLS_ctx.rowClass(r)) },
+                    });
+                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                        ...{ class: "aligned-cell t" },
+                        'data-row': (r.row),
+                    });
+                    if (r.t_cells?.length) {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                            ...{ class: "sheet-cells" },
+                            ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                        });
+                        for (const [c] of __VLS_getVForSourceType((r.t_cells))) {
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                key: ('t-' + c.coord),
+                                ...{ class: "xcell" },
+                                ...{ class: ('x-' + c.kind) },
+                                ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                title: (c.coord),
+                            });
+                            (c.value);
+                        }
+                    }
+                    else {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                            ...{ class: "empty" },
+                        });
+                    }
+                    if (r.note) {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+                        (r.note);
+                    }
+                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                        ...{ class: "aligned-cell b" },
+                        'data-row': (r.row),
+                    });
+                    if (r.b_cells?.length) {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                            ...{ class: "sheet-cells" },
+                            ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                        });
+                        for (const [c] of __VLS_getVForSourceType((r.b_cells))) {
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                key: ('b-' + c.coord),
+                                ...{ class: "xcell" },
+                                ...{ class: ('x-' + c.kind) },
+                                ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                title: (c.coord),
+                            });
+                            (c.value);
+                        }
+                    }
+                    else {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                            ...{ class: "empty" },
+                        });
+                    }
+                }
                 else if (r.type === 'added') {
                     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
                         ...{ class: "aligned-row row-added" },
@@ -639,6 +754,66 @@ else if (__VLS_ctx.activeView === 'compare') {
                         (r.note);
                     }
                 }
+                else if (r.type === 'table_row') {
+                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                        ...{ class: "aligned-row sheet-row" },
+                        ...{ class: (__VLS_ctx.rowClass(r)) },
+                    });
+                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                        ...{ class: "aligned-cell t" },
+                        'data-row': (r.row),
+                    });
+                    if (r.t_cells?.length) {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                            ...{ class: "sheet-cells" },
+                            ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                        });
+                        for (const [c, ci] of __VLS_getVForSourceType((r.t_cells))) {
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                key: ('wt-' + ci),
+                                ...{ class: "xcell" },
+                                ...{ class: (['x-' + (c.kind || 'fixed'), { 'x-blank': !c.value }]) },
+                                ...{ style: (__VLS_ctx.cellStyle(c)) },
+                                title: (c.coord),
+                            });
+                            (c.value);
+                        }
+                    }
+                    else {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                            ...{ class: "empty" },
+                        });
+                    }
+                    if (r.note) {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+                        (r.note);
+                    }
+                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                        ...{ class: "aligned-cell b" },
+                        'data-row': (r.row),
+                    });
+                    if (r.b_cells?.length) {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                            ...{ class: "sheet-cells" },
+                            ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                        });
+                        for (const [c, ci] of __VLS_getVForSourceType((r.b_cells))) {
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                key: ('wb-' + ci),
+                                ...{ class: "xcell" },
+                                ...{ class: (['x-' + (c.kind || 'fixed'), { 'x-blank': !c.value }]) },
+                                ...{ style: (__VLS_ctx.cellStyle(c)) },
+                                title: (c.coord),
+                            });
+                            (c.value);
+                        }
+                    }
+                    else {
+                        __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                            ...{ class: "empty" },
+                        });
+                    }
+                }
                 else if (r.type.startsWith('table_')) {
                     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
                         ...{ class: "aligned-row" },
@@ -703,6 +878,7 @@ else if (__VLS_ctx.activeView === 'compare') {
                 ...{ class: "nav-head" },
             });
             __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+            (__VLS_ctx.isExcel ? "工作表导航" : "章节导航");
             __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
             (__VLS_ctx.activeAlignedIndex + 1);
             (__VLS_ctx.alignedSections.length);
@@ -724,6 +900,7 @@ else if (__VLS_ctx.activeView === 'compare') {
                 type: "button",
                 disabled: (__VLS_ctx.activeAlignedIndex <= 0),
             });
+            (__VLS_ctx.isExcel ? "← 上一表" : "← 上一节");
             __VLS_asFunctionalElement(__VLS_intrinsicElements.button, __VLS_intrinsicElements.button)({
                 ...{ onClick: (...[$event]) => {
                         if (!!(__VLS_ctx.activeView === 'home'))
@@ -739,6 +916,7 @@ else if (__VLS_ctx.activeView === 'compare') {
                 type: "button",
                 disabled: (__VLS_ctx.activeAlignedIndex >= __VLS_ctx.alignedSections.length - 1),
             });
+            (__VLS_ctx.isExcel ? "下一表 →" : "下一节 →");
             if (__VLS_ctx.alignedSections[__VLS_ctx.activeAlignedIndex]) {
                 __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
                     ...{ class: "nav-current" },
@@ -825,6 +1003,7 @@ else if (__VLS_ctx.activeView === 'risks') {
             ...{ class: "eyebrow" },
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.h2, __VLS_intrinsicElements.h2)({});
+        (__VLS_ctx.isExcel ? "风险清单与工作表明细" : "风险清单与章节明细");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "smart-buttons" },
@@ -902,10 +1081,12 @@ else if (__VLS_ctx.activeView === 'risks') {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.strong, __VLS_intrinsicElements.strong)({});
         (__VLS_ctx.smartSummary.template_sections);
         __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+        (__VLS_ctx.isExcel ? "工作表" : "模板章节");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
         __VLS_asFunctionalElement(__VLS_intrinsicElements.strong, __VLS_intrinsicElements.strong)({});
         (__VLS_ctx.smartSummary.matched_sections);
         __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+        (__VLS_ctx.isExcel ? "已匹配工作表" : "已匹配章节");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
         __VLS_asFunctionalElement(__VLS_intrinsicElements.strong, __VLS_intrinsicElements.strong)({});
         (__VLS_ctx.smartSummary.fill_count);
@@ -926,13 +1107,21 @@ else if (__VLS_ctx.activeView === 'risks') {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.strong, __VLS_intrinsicElements.strong)({});
         (__VLS_ctx.smartSummary.extra_sections);
         __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+        (__VLS_ctx.isExcel ? "模板外工作表" : "模板外章节");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "auto-info" },
         });
-        __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
-        (__VLS_ctx.smartResult.format_chapter?.heading);
-        (__VLS_ctx.smartResult.format_chapter?.paragraph_start);
-        (__VLS_ctx.smartResult.format_chapter?.section_count);
+        if (__VLS_ctx.isExcel) {
+            __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
+            (__VLS_ctx.smartResult.format_chapter?.heading);
+            (__VLS_ctx.smartResult.format_chapter?.section_count);
+        }
+        else {
+            __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
+            (__VLS_ctx.smartResult.format_chapter?.heading);
+            (__VLS_ctx.smartResult.format_chapter?.paragraph_start);
+            (__VLS_ctx.smartResult.format_chapter?.section_count);
+        }
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "smart-grid" },
         });
@@ -1011,7 +1200,7 @@ else if (__VLS_ctx.activeView === 'risks') {
                 key: (ft.key),
                 ...{ class: ({ active: __VLS_ctx.sectionFilter === ft.key }) },
             });
-            (ft.label);
+            (ft.key === "missing" && __VLS_ctx.isExcel ? "工作表缺失" : ft.key === "extra" && __VLS_ctx.isExcel ? "模板外工作表" : ft.label);
             __VLS_asFunctionalElement(__VLS_intrinsicElements.em, __VLS_intrinsicElements.em)({});
             (__VLS_ctx.filterCounts[ft.key] || 0);
         }
@@ -1062,7 +1251,9 @@ else if (__VLS_ctx.activeView === 'risks') {
                 ...{ class: "mini" },
             });
             (sec.template_blocks);
+            (__VLS_ctx.isExcel ? "格" : "段");
             (sec.bid_blocks);
+            (__VLS_ctx.isExcel ? "格" : "段");
             __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
                 ...{ class: "mini" },
             });
@@ -1129,7 +1320,9 @@ else if (__VLS_ctx.activeView === 'risks') {
                         ...{ class: "diff-head" },
                     });
                     __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+                    (__VLS_ctx.isExcel ? "招标模板工作表（原文）" : "招标模板原文 / 规定格式");
                     __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+                    (__VLS_ctx.isExcel ? "我方投标工作簿（对应内容）" : "我方投标文件");
                     for (const [r, ri] of __VLS_getVForSourceType((sec.rows))) {
                         (ri);
                         if (r.type === 'pair') {
@@ -1176,6 +1369,66 @@ else if (__VLS_ctx.activeView === 'risks') {
                             if (r.note) {
                                 __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
                                 (r.note);
+                            }
+                        }
+                        else if (r.type === 'sheet_row') {
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                ...{ class: "diff-row sheet-row" },
+                                ...{ class: (__VLS_ctx.rowClass(r)) },
+                            });
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                ...{ class: "cell t" },
+                                'data-row': (r.row),
+                            });
+                            if (r.t_cells?.length) {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                    ...{ class: "sheet-cells" },
+                                    ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                                });
+                                for (const [c] of __VLS_getVForSourceType((r.t_cells))) {
+                                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                        key: ('rt-' + c.coord),
+                                        ...{ class: "xcell" },
+                                        ...{ class: ('x-' + c.kind) },
+                                        ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                        title: (c.coord),
+                                    });
+                                    (c.value);
+                                }
+                            }
+                            else {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                                    ...{ class: "empty" },
+                                });
+                            }
+                            if (r.note) {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+                                (r.note);
+                            }
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                ...{ class: "cell b" },
+                                'data-row': (r.row),
+                            });
+                            if (r.b_cells?.length) {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                    ...{ class: "sheet-cells" },
+                                    ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                                });
+                                for (const [c] of __VLS_getVForSourceType((r.b_cells))) {
+                                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                        key: ('rb-' + c.coord),
+                                        ...{ class: "xcell" },
+                                        ...{ class: ('x-' + c.kind) },
+                                        ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                        title: (c.coord),
+                                    });
+                                    (c.value);
+                                }
+                            }
+                            else {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                                    ...{ class: "empty" },
+                                });
                             }
                         }
                         else if (r.type === 'added') {
@@ -1244,6 +1497,66 @@ else if (__VLS_ctx.activeView === 'risks') {
                                         src: (__VLS_ctx.assetUrl(u)),
                                         loading: "lazy",
                                     });
+                                }
+                            }
+                            else {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                                    ...{ class: "empty" },
+                                });
+                            }
+                        }
+                        else if (r.type === 'table_row') {
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                ...{ class: "diff-row sheet-row" },
+                                ...{ class: (__VLS_ctx.rowClass(r)) },
+                            });
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                ...{ class: "cell t" },
+                                'data-row': (r.row),
+                            });
+                            if (r.t_cells?.length) {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                    ...{ class: "sheet-cells" },
+                                    ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                                });
+                                for (const [c, ci] of __VLS_getVForSourceType((r.t_cells))) {
+                                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                        key: ('rwt-' + ci),
+                                        ...{ class: "xcell" },
+                                        ...{ class: (['x-' + (c.kind || 'fixed'), { 'x-blank': !c.value }]) },
+                                        ...{ style: (__VLS_ctx.cellStyle(c)) },
+                                        title: (c.coord),
+                                    });
+                                    (c.value);
+                                }
+                            }
+                            else {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+                                    ...{ class: "empty" },
+                                });
+                            }
+                            if (r.note) {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+                                (r.note);
+                            }
+                            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                ...{ class: "cell b" },
+                                'data-row': (r.row),
+                            });
+                            if (r.b_cells?.length) {
+                                __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                    ...{ class: "sheet-cells" },
+                                    ...{ style: (__VLS_ctx.sheetGridStyle(r)) },
+                                });
+                                for (const [c, ci] of __VLS_getVForSourceType((r.b_cells))) {
+                                    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                                        key: ('rwb-' + ci),
+                                        ...{ class: "xcell" },
+                                        ...{ class: (['x-' + (c.kind || 'fixed'), { 'x-blank': !c.value }]) },
+                                        ...{ style: (__VLS_ctx.cellStyle(c)) },
+                                        title: (c.coord),
+                                    });
+                                    (c.value);
                                 }
                             }
                             else {
@@ -1370,15 +1683,18 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['smart-panel']} */ ;
 /** @type {__VLS_StyleScopedClasses['upload-home']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-head']} */ ;
+/** @type {__VLS_StyleScopedClasses['eyebrow']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-uploads']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-drop']} */ ;
 /** @type {__VLS_StyleScopedClasses['active']} */ ;
 /** @type {__VLS_StyleScopedClasses['filled']} */ ;
+/** @type {__VLS_StyleScopedClasses['drop-kicker']} */ ;
 /** @type {__VLS_StyleScopedClasses['drop-action']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-vs']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-drop']} */ ;
 /** @type {__VLS_StyleScopedClasses['active']} */ ;
 /** @type {__VLS_StyleScopedClasses['filled']} */ ;
+/** @type {__VLS_StyleScopedClasses['drop-kicker']} */ ;
 /** @type {__VLS_StyleScopedClasses['drop-action']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-actions']} */ ;
 /** @type {__VLS_StyleScopedClasses['hint']} */ ;
@@ -1408,6 +1724,18 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['b']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-imgs']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['t']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['b']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['aligned-row']} */ ;
 /** @type {__VLS_StyleScopedClasses['row-added']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
 /** @type {__VLS_StyleScopedClasses['t']} */ ;
@@ -1429,6 +1757,20 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
 /** @type {__VLS_StyleScopedClasses['b']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-imgs']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['aligned-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['t']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['x-blank']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['b']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['x-blank']} */ ;
 /** @type {__VLS_StyleScopedClasses['empty']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-row']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
@@ -1487,6 +1829,18 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['b']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-imgs']} */ ;
 /** @type {__VLS_StyleScopedClasses['diff-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['t']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['b']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['diff-row']} */ ;
 /** @type {__VLS_StyleScopedClasses['row-added']} */ ;
 /** @type {__VLS_StyleScopedClasses['cell']} */ ;
 /** @type {__VLS_StyleScopedClasses['t']} */ ;
@@ -1508,6 +1862,20 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['cell']} */ ;
 /** @type {__VLS_StyleScopedClasses['b']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-imgs']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['diff-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-row']} */ ;
+/** @type {__VLS_StyleScopedClasses['cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['t']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['x-blank']} */ ;
+/** @type {__VLS_StyleScopedClasses['empty']} */ ;
+/** @type {__VLS_StyleScopedClasses['cell']} */ ;
+/** @type {__VLS_StyleScopedClasses['b']} */ ;
+/** @type {__VLS_StyleScopedClasses['sheet-cells']} */ ;
+/** @type {__VLS_StyleScopedClasses['xcell']} */ ;
+/** @type {__VLS_StyleScopedClasses['x-blank']} */ ;
 /** @type {__VLS_StyleScopedClasses['empty']} */ ;
 /** @type {__VLS_StyleScopedClasses['diff-row']} */ ;
 /** @type {__VLS_StyleScopedClasses['cell']} */ ;
@@ -1537,6 +1905,8 @@ const __VLS_self = (await import('vue')).defineComponent({
             expanded: expanded,
             activeView: activeView,
             smartReady: smartReady,
+            isExcel: isExcel,
+            smartLoadingText: smartLoadingText,
             goView: goView,
             statusMeta: statusMeta,
             secStatusType: secStatusType,
@@ -1558,6 +1928,8 @@ const __VLS_self = (await import('vue')).defineComponent({
             jumpToAligned: jumpToAligned,
             stepAligned: stepAligned,
             rowClass: rowClass,
+            sheetGridStyle: sheetGridStyle,
+            cellStyle: cellStyle,
             assetUrl: assetUrl,
         };
     },

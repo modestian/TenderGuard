@@ -501,6 +501,52 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:UploadFil
         raise HTTPException(500,f"智能比对失败：{e}")
 
 
+@app.post("/api/smart/excel-detect")
+async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...)):
+    if Path(tender_file.filename or "").suffix.lower() != ".xlsx":
+        raise HTTPException(400,"招标模板必须为 XLSX")
+    if Path(bid_file.filename or "").suffix.lower() != ".xlsx":
+        raise HTTPException(400,"我方投标文件必须为 XLSX")
+    job_id=uuid.uuid4().hex[:12]
+    folder=JOBS/job_id
+    folder.mkdir(parents=True,exist_ok=False)
+    try:
+        tender_path=folder/"tender.xlsx"
+        bid_path=folder/"bid.xlsx"
+        await save_upload(tender_file,tender_path)
+        await save_upload(bid_file,bid_path)
+        write_state(job_id,{"job_id":job_id,"status":"running","progress":20,
+            "message":"正在逐个工作表比对单元格、公式、格式与图片","files":2,
+            "tender_file":tender_file.filename,"bid_file":bid_file.filename,
+            "created_at":time.time()})
+        sys.path.insert(0,str(ROOT))
+        from smart_excel_compare import analyze_excel_pair, render_html as render_excel_html
+        asset_dir=folder/"align_assets"
+        result=await run_in_threadpool(analyze_excel_pair,tender_path,bid_path,asset_dir,f"/api/smart/asset/{job_id}")
+        (folder/"smart_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+        (folder/"smart_report.html").write_text(render_excel_html(result),encoding="utf-8")
+        write_state(job_id,{"job_id":job_id,"status":"completed","progress":100,
+            "message":"智能比对完成","overall_status":result["status"],
+            "summary":result["summary"],"critical":result["summary"]["critical"],
+            "manual_review":result["summary"]["manual_review"],
+            "tender_file":tender_file.filename,
+            "bid_file":bid_file.filename,"created_at":time.time(),"finished_at":time.time()})
+        return {"job_id":job_id,"status":result["status"],"result":result,
+                "report_url":f"/api/smart/report/{job_id}",
+                "html_url":f"/api/smart/report/{job_id}/html"}
+    except HTTPException:
+        shutil.rmtree(folder,ignore_errors=True)
+        raise
+    except ValueError as e:
+        write_state(job_id,{"job_id":job_id,"status":"failed","progress":100,
+            "message":"智能比对失败","error":str(e),"finished_at":time.time()})
+        raise HTTPException(400,str(e))
+    except Exception as e:
+        write_state(job_id,{"job_id":job_id,"status":"failed","progress":100,
+            "message":"智能比对失败","error":str(e),"finished_at":time.time()})
+        raise HTTPException(500,f"智能比对失败：{e}")
+
+
 @app.get("/api/smart/asset/{job_id}/{which}/{filename}")
 def get_smart_asset(job_id:str,which:str,filename:str):
     validate_smart_job_id(job_id)

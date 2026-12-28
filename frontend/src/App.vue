@@ -18,6 +18,10 @@ const sectionFilter=ref("all");
 const expanded=reactive<Record<string,boolean>>({});
 const activeView=ref<"home"|"compare"|"risks">("home");
 const smartReady=computed(()=>!!smartTender.value&&!!smartBid.value);
+const isExcel=computed(()=>smartResult.value?.kind==="excel");
+const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
+const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在自动定位格式章节、拆分章节结构并逐段比对我方文件，请稍候…");
+function fileKind(file:File|null){return file&&file.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx";}
 function goView(view:"home"|"compare"|"risks"){
  if((view==="compare"||view==="risks")&&!smartResult.value)return;
  activeView.value=view;
@@ -36,7 +40,7 @@ const sevLabel:Record<string,string>={critical:"严重",manual_review:"复核",i
 const sevType:Record<string,any>={critical:"danger",manual_review:"warning",info:"info"};
 const statusText:Record<string,string>={queued:"排队中",running:"检测中",completed:"已完成",failed:"失败",critical:"严重风险",review_required:"需人工复核",no_configured_rule_violation:"未发现违规",manual_review:"人工复核",info:"提示",filled:"已填写",unchanged:"未改动",extra:"模板外新增",missing:"章节缺失"};
 function cnStatus(s:string){return statusText[s]||s||"—";}
-const ruleLabels:Record<string,string>={ADDED_CONTENT:"新增段落",EXTRA_BID_SECTION:"模板外章节",EXTRA_TABLE_ADDED:"新增表格",FIXED_TEXT_CHANGED:"固定文字改动",FORMAT_OR_LAYOUT_CHANGED:"排版格式差异",IMAGE_OR_SEAL_ADDED:"图片/签章增加",IMAGE_OR_SEAL_MISSING:"图片/签章缺失",PARAGRAPH_EXTRA_TEXT:"段落额外文字",SECTION_TITLE_CHANGED:"章节标题改动",SECTION_TITLE_OPTION_CHANGED:"标题选项填写",TABLE_ROW_OR_HEADER_CHANGED:"表格行/表头改动",TABLE_STRUCTURE_CHANGED:"表格结构变化",TEMPLATE_ITEM_REWRITTEN:"模板条目改写",TEMPLATE_SECTION_MISSING:"模板章节缺失",TEMPLATE_TABLE_MISSING:"模板表格缺失",TEMPLATE_TEXT_MISSING:"模板文字缺失"};
+const ruleLabels:Record<string,string>={ADDED_CONTENT:"新增段落",EXTRA_BID_SECTION:"模板外章节",EXTRA_TABLE_ADDED:"新增表格",FIXED_TEXT_CHANGED:"固定文字改动",FORMAT_OR_LAYOUT_CHANGED:"排版格式差异",IMAGE_OR_SEAL_ADDED:"图片/签章增加",IMAGE_OR_SEAL_MISSING:"图片/签章缺失",PARAGRAPH_EXTRA_TEXT:"段落额外文字",SECTION_TITLE_CHANGED:"章节标题改动",SECTION_TITLE_OPTION_CHANGED:"标题选项填写",TABLE_ROW_OR_HEADER_CHANGED:"表格行/表头改动",TABLE_STRUCTURE_CHANGED:"表格结构变化",TEMPLATE_ITEM_REWRITTEN:"模板条目改写",TEMPLATE_SECTION_MISSING:"模板章节缺失",TEMPLATE_TABLE_MISSING:"模板表格缺失",TEMPLATE_TEXT_MISSING:"模板文字缺失",TABLE_FIXED_CELL_CHANGED:"表格固定单元格改动",TABLE_FIXED_CELL_CLEARED:"表格固定单元格被清空",SHEET_MISSING:"模板工作表缺失",EXTRA_SHEET:"模板外工作表",SHEET_ORDER_CHANGED:"工作表顺序变化",SHEET_STATE_CHANGED:"工作表可见状态变化",SHEET_PROTECTION_CHANGED:"工作表保护状态变化",MERGED_RANGES_CHANGED:"合并单元格变化",PRINT_AREA_CHANGED:"打印区域变化",PAGE_SETUP_CHANGED:"页面设置变化",FIXED_CELL_CHANGED:"固定单元格内容改动",FIXED_CELL_CLEARED:"固定单元格内容被清空",MIXED_TEXT_FILLED:"混合文本填写",FORMULA_CHANGED:"公式改动",CELL_STYLE_CHANGED:"单元格格式改动",FILLED_CELL_STYLE_CHANGED:"填写单元格格式变化",ROW_HEIGHT_CHANGED:"行高变化",COLUMN_WIDTH_CHANGED:"列宽变化",ORIGINAL_IMAGE_REMOVED:"原有图片/签章缺失",IMAGE_ADDED:"新增图片/签章",EXTRA_CELL_CONTENT:"模板外新增内容",EXTERNAL_LINK_TARGET_CHANGED:"外部链接目标变化",EXTERNAL_LINK_PATH_REWRITTEN:"外部链接路径重写",OOXML_FEATURE_INVENTORY_CHANGED:"工作簿对象数量变化",OOXML_FEATURE_PARTS_REVIEW:"工作簿对象部件变化"};
 function ruleText(id:string){return ruleLabels[id]||"规则核对";}
 function pickFile(which:"tender"|"bid",event:Event){
  const target=event.target as HTMLInputElement; setSmartFile(which,target.files?.[0]||null);
@@ -45,18 +49,23 @@ function dropFile(which:"tender"|"bid",event:DragEvent){
  smartDrag.value=""; const file=event.dataTransfer?.files?.[0]; if(file)setSmartFile(which,file);
 }
 function setSmartFile(which:"tender"|"bid",file:File|null){
- if(file&&!file.name.toLowerCase().endsWith(".docx")){smartError.value="请选择 DOCX 格式的文档文件";return;}
+ const lower=file?.name.toLowerCase()||"";
+ if(file&&!lower.endsWith(".docx")&&!lower.endsWith(".xlsx")){smartError.value="请选择 DOCX 或 XLSX 格式的文件";return;}
  if(which==="tender")smartTender.value=file;else smartBid.value=file;
  smartError.value="";
 }
 async function startSmartDetect(){
  if(!smartReady.value||smartBusy.value)return;
+ if(fileKind(smartTender.value)!==fileKind(smartBid.value)){
+  smartError.value="请上传同类型的两个文件：两份 DOCX，或两份 XLSX";return;
+ }
  smartBusy.value=true;smartError.value="";smartResult.value=null;smartJobId.value="";
  try{
   const fd=new FormData();
   fd.append("tender_file",smartTender.value!);
   fd.append("bid_file",smartBid.value!);
-  const {data}=await api.post("/smart/word-detect",fd,{timeout:600000});
+  const endpoint=fileKind(smartTender.value)==="xlsx"?"/smart/excel-detect":"/smart/word-detect";
+  const {data}=await api.post(endpoint,fd,{timeout:600000});
   smartResult.value=data.result;smartJobId.value=data.job_id;
   for(const k of Object.keys(expanded))delete expanded[k];
   for(const s of (data.result.sections||[]))expanded[s.id]=s.status==="critical"||s.status==="missing";
@@ -142,6 +151,15 @@ watch(activeAlignedId,()=>{
 onMounted(()=>window.addEventListener("scroll",onAlignedScroll,{passive:true}));
 onUnmounted(()=>{window.removeEventListener("scroll",onAlignedScroll);if(scrollRaf)cancelAnimationFrame(scrollRaf);});
 function rowClass(r:any){return `row-${r.status||r.type}`;}
+function sheetGridStyle(r:any){
+ const weights:number[]=Array.isArray(r.col_weights)&&r.col_weights.length?r.col_weights:Array.from({length:Number(r.cols)||1},()=>1);
+ return {gridTemplateColumns:weights.map((w:number)=>`${w}fr`).join(" ")};
+}
+function cellStyle(c:any){
+ const span=Number(c.span)||1;
+ if(c.col)return {gridColumn:`${c.col} / span ${span}`};
+ return span>1?{gridColumn:`span ${span}`}:undefined;
+}
 function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://127.0.0.1:8000${url}`;}
 
 </script>
@@ -150,10 +168,10 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
 <div class="shell">
  <header class="topbar">
   <div class="topbar-inner">
-   <div class="brand"><div class="mark">核</div><div><b>投标文件完整性检测</b><small>招投标部门 · 本地核对工具</small></div></div>
+   <div class="brand"><div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h7.5L18 8v12.5H6z"/><path d="M13.5 3.5V8H18"/><path d="M9 14.2l2.1 2.1L15 11.6"/></svg></div><div><b>投标文件完整性检测</b></div></div>
    <nav class="main-nav">
     <button class="nav-item" :class="{active:activeView==='home'}" @click="goView('home')">智能检测</button>
-    <button class="nav-item" :class="{active:activeView==='compare'}" :disabled="!smartResult" @click="goView('compare')">章节对照</button>
+    <button class="nav-item" :class="{active:activeView==='compare'}" :disabled="!smartResult" @click="goView('compare')">{{isExcel?"工作表对照":"章节对照"}}</button>
     <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单<em v-if="smartResult?.summary?.critical" class="crit">{{smartResult.summary.critical}}</em><em v-else-if="smartResult" class="warn">{{smartResult.findings?.length||0}}</em></button>
    </nav>
   </div>
@@ -162,32 +180,34 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
   <template v-if="activeView==='home'">
   <section class="smart-panel upload-home">
    <div class="smart-head">
-    <div><h2>智能检测</h2><p>上传招标文件和我方已填写的投标文件，自动定位格式章节并逐项核对。</p></div>
+    <div><div class="eyebrow">本地智能核对</div><h2>智能检测</h2><p>上传招标文件和我方已填写的投标文件，自动定位格式章节并逐项核对。</p></div>
    </div>
    <el-alert v-if="smartError" :title="smartError" type="error" show-icon :closable="true" @close="smartError=''"/>
    <div class="smart-uploads">
     <label class="smart-drop" :class="{active:smartDrag==='tender',filled:!!smartTender}" @dragover.prevent="smartDrag='tender'" @dragleave.prevent="smartDrag=''" @drop.prevent="dropFile('tender',$event)">
+     <span class="drop-kicker">01 · 模板原件</span>
      <b>招标文件</b>
-     <small>{{smartTender?smartTender.name:"含“投标/响应文件格式”章节的 DOCX 文件"}}</small>
+     <small>{{smartTender?smartTender.name:"含“投标/响应文件格式”章节的 DOCX，或报价/格式 XLSX 文件"}}</small>
      <span class="drop-action">{{smartTender?"点击更换文件":"选择或拖拽文件到此处"}}</span>
-     <input type="file" accept=".docx" @change="pickFile('tender',$event)"/>
+     <input type="file" accept=".docx,.xlsx" @change="pickFile('tender',$event)"/>
     </label>
     <div class="smart-vs">对照</div>
     <label class="smart-drop" :class="{active:smartDrag==='bid',filled:!!smartBid}" @dragover.prevent="smartDrag='bid'" @dragleave.prevent="smartDrag=''" @drop.prevent="dropFile('bid',$event)">
+     <span class="drop-kicker">02 · 投标文件</span>
      <b>我方投标文件</b>
-     <small>{{smartBid?smartBid.name:"已填写完成的 DOCX 投标文件"}}</small>
+     <small>{{smartBid?smartBid.name:"已填写完成的 DOCX 或 XLSX 投标文件"}}</small>
      <span class="drop-action">{{smartBid?"点击更换文件":"选择或拖拽文件到此处"}}</span>
-     <input type="file" accept=".docx" @change="pickFile('bid',$event)"/>
+     <input type="file" accept=".docx,.xlsx" @change="pickFile('bid',$event)"/>
     </label>
    </div>
    <div class="smart-actions">
-    <div class="hint">本机处理，文件不上传外部服务器 · 支持 DOCX，单文件不超过 300 MB</div>
+    <div class="hint">本机处理，文件不上传外部服务器 · 支持 DOCX / XLSX，单文件不超过 300 MB</div>
     <div class="smart-buttons">
      <el-button v-if="smartTender||smartBid||smartResult" plain @click="resetSmart">清空</el-button>
      <el-button type="primary" size="large" :loading="smartBusy" :disabled="!smartReady" @click="startSmartDetect">{{smartBusy?"正在智能比对…":"开始智能检测"}}</el-button>
     </div>
    </div>
-   <div v-if="smartBusy" class="smart-loading"><div class="scan-bar"><i></i></div><span>正在自动定位格式章节、拆分章节结构并逐段比对我方文件，请稍候…</span></div>
+   <div v-if="smartBusy" class="smart-loading"><div class="scan-bar"><i></i></div><span>{{smartLoadingText}}</span></div>
   </section>
   </template>
 
@@ -196,14 +216,14 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
    <div class="compare-layout">
    <section class="preview-panel compare-frame">
     <div class="preview-head">
-     <h3>章节对照</h3>
+     <h3>{{isExcel?"工作表对照":"章节对照"}}</h3>
      <div class="preview-tools">
-      <span class="seg-legend"><i class="seg-swatch fill"></i>【】内可填写/填写值</span>
-      <span class="seg-legend"><i class="seg-swatch bad"></i>固定文字异常</span>
+      <span class="seg-legend"><i class="seg-swatch fill"></i>{{isExcel?"填写/新增单元格":"【】内可填写/填写值"}}</span>
+      <span class="seg-legend"><i class="seg-swatch bad"></i>{{isExcel?"固定内容或格式异常":"固定文字异常"}}</span>
      </div>
     </div>
     <div class="aligned-scroll">
-     <div class="aligned-header"><span>招标文件格式章节（原文）</span><span>我方投标文件（对应内容）</span></div>
+     <div class="aligned-header"><span>{{isExcel?"招标模板工作表（原文）":"招标文件格式章节（原文）"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件（对应内容）"}}</span></div>
      <template v-for="sec in alignedSections" :key="'al-'+sec.id">
       <div :id="'aligned-'+sec.id" class="aligned-sec-title" :class="sec.status">
        <span>{{String(sec.index).padStart(2,"0")}} · {{sec.title}}</span>
@@ -222,6 +242,21 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
          <template v-else>{{r.b}}</template>
          <div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
          <small v-if="r.note">{{r.note}}</small>
+        </div>
+       </div>
+       <div v-else-if="r.type==='sheet_row'" class="aligned-row sheet-row" :class="rowClass(r)">
+        <div class="aligned-cell t" :data-row="r.row">
+         <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+          <div v-for="c in r.t_cells" :key="'t-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="c.span>1?{gridColumn:`span ${c.span}`}:undefined" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（模板无此行）</span>
+         <small v-if="r.note">{{r.note}}</small>
+        </div>
+        <div class="aligned-cell b" :data-row="r.row">
+         <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+          <div v-for="c in r.b_cells" :key="'b-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="c.span>1?{gridColumn:`span ${c.span}`}:undefined" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（我方无此行）</span>
         </div>
        </div>
        <div v-else-if="r.type==='added'" class="aligned-row row-added">
@@ -243,6 +278,21 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
          <small v-if="r.note">{{r.note}}</small>
         </div>
        </div>
+       <div v-else-if="r.type==='table_row'" class="aligned-row sheet-row" :class="rowClass(r)">
+        <div class="aligned-cell t" :data-row="r.row">
+         <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+          <div v-for="(c,ci) in r.t_cells" :key="'wt-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（模板无此行）</span>
+         <small v-if="r.note">{{r.note}}</small>
+        </div>
+        <div class="aligned-cell b" :data-row="r.row">
+         <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+          <div v-for="(c,ci) in r.b_cells" :key="'wb-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（我方无此行）</span>
+        </div>
+       </div>
        <div v-else-if="r.type.startsWith('table_')" class="aligned-row" :class="rowClass(r)">
         <div class="aligned-cell t">
          <table v-if="r.type!=='table_added'" class="mini-tbl"><tr v-for="(row,x) in r.t" :key="x"><td v-for="(c,y) in row" :key="y">{{c}}</td></tr></table>
@@ -258,10 +308,10 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
     </div>
    </section>
    <aside v-if="alignedSections.length" class="compare-nav">
-    <div class="nav-head"><span>章节导航</span><small>{{activeAlignedIndex+1}} / {{alignedSections.length}}</small></div>
+    <div class="nav-head"><span>{{isExcel?"工作表导航":"章节导航"}}</span><small>{{activeAlignedIndex+1}} / {{alignedSections.length}}</small></div>
     <div class="nav-steps">
-     <button type="button" :disabled="activeAlignedIndex<=0" @click="stepAligned(-1)">← 上一节</button>
-     <button type="button" :disabled="activeAlignedIndex>=alignedSections.length-1" @click="stepAligned(1)">下一节 →</button>
+     <button type="button" :disabled="activeAlignedIndex<=0" @click="stepAligned(-1)">{{isExcel?"← 上一表":"← 上一节"}}</button>
+     <button type="button" :disabled="activeAlignedIndex>=alignedSections.length-1" @click="stepAligned(1)">{{isExcel?"下一表 →":"下一节 →"}}</button>
     </div>
     <div v-if="alignedSections[activeAlignedIndex]" class="nav-current">
      <em>{{String(alignedSections[activeAlignedIndex].index).padStart(2,"0")}}</em><span>{{alignedSections[activeAlignedIndex].title}}</span>
@@ -281,7 +331,7 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
   <template v-if="smartResult">
    <section class="view-page">
     <div class="view-head">
-     <div><div class="eyebrow">核对结果</div><h2>风险清单与章节明细</h2><p>点击风险项可定位到对应章节；所有严重风险和人工复核项均需人工确认。</p></div>
+     <div><div class="eyebrow">核对结果</div><h2>{{isExcel?"风险清单与工作表明细":"风险清单与章节明细"}}</h2><p>点击风险项可定位到对应章节；所有严重风险和人工复核项均需人工确认。</p></div>
      <div class="smart-buttons">
       <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
       <el-button plain @click="goView('compare')">回到章节对照</el-button>
@@ -289,14 +339,14 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
      </div>
     </div>
    <div class="smart-cards risk-summary">
-    <div><strong>{{smartSummary.template_sections}}</strong><small>模板章节</small></div>
-    <div><strong>{{smartSummary.matched_sections}}</strong><small>已匹配章节</small></div>
+    <div><strong>{{smartSummary.template_sections}}</strong><small>{{isExcel?"工作表":"模板章节"}}</small></div>
+    <div><strong>{{smartSummary.matched_sections}}</strong><small>{{isExcel?"已匹配工作表":"已匹配章节"}}</small></div>
     <div><strong>{{smartSummary.fill_count}}</strong><small>识别填写位置</small></div>
     <div class="crit"><strong>{{smartSummary.critical}}</strong><small>严重风险</small></div>
     <div class="warn"><strong>{{smartSummary.manual_review}}</strong><small>人工复核</small></div>
-    <div><strong>{{smartSummary.extra_sections}}</strong><small>模板外章节</small></div>
+    <div><strong>{{smartSummary.extra_sections}}</strong><small>{{isExcel?"模板外工作表":"模板外章节"}}</small></div>
    </div>
-   <div class="auto-info">自动定位格式章节：<b>{{smartResult.format_chapter?.heading}}</b>（从第 {{smartResult.format_chapter?.paragraph_start}} 段开始，共 {{smartResult.format_chapter?.section_count}} 个模板条目）</div>
+   <div class="auto-info"><template v-if="isExcel">自动分析工作簿：<b>{{smartResult.format_chapter?.heading}}</b>（共 {{smartResult.format_chapter?.section_count}} 个工作表）</template><template v-else>自动定位格式章节：<b>{{smartResult.format_chapter?.heading}}</b>（从第 {{smartResult.format_chapter?.paragraph_start}} 段开始，共 {{smartResult.format_chapter?.section_count}} 个模板条目）</template></div>
    <div class="smart-grid">
     <aside class="risk-side">
      <h3>风险清单 <span>{{smartResult.findings.length}}</span></h3>
@@ -309,14 +359,14 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
     </aside>
     <div class="diff-main">
      <div class="filter-bar">
-      <button v-for="ft in filters" :key="ft.key" :class="{active:sectionFilter===ft.key}" @click="sectionFilter=ft.key">{{ft.label}} <em>{{filterCounts[ft.key]||0}}</em></button>
+      <button v-for="ft in filters" :key="ft.key" :class="{active:sectionFilter===ft.key}" @click="sectionFilter=ft.key">{{ft.key==="missing"&&isExcel?"工作表缺失":ft.key==="extra"&&isExcel?"模板外工作表":ft.label}} <em>{{filterCounts[ft.key]||0}}</em></button>
      </div>
      <div v-if="!filteredSections.length" class="empty-filter">该分类下没有章节</div>
      <div v-for="sec in filteredSections" :key="sec.id" :id="'smart-'+sec.id" class="sec-card" :class="[sec.status,{open:expanded[sec.id]}]">
       <div class="sec-head" @click="toggleSection(sec.id)">
        <div class="sec-title"><span class="sec-index">{{String(sec.index).padStart(2,"0")}}</span><div><b>{{sec.title}}</b><small v-if="sec.bid_title&&sec.bid_title!==sec.template_title">我方标题：{{sec.bid_title}}</small></div></div>
        <div class="sec-meta">
-        <span class="mini">模板 {{sec.template_blocks}} 段 / 我方 {{sec.bid_blocks}} 段</span>
+        <span class="mini">模板 {{sec.template_blocks}} {{isExcel?"格":"段"}} / 我方 {{sec.bid_blocks}} {{isExcel?"格":"段"}}</span>
         <span class="mini">填写 {{sec.fill_count}} 处</span>
         <span class="mini" v-if="sec.images.bid!==sec.images.template">图片 {{sec.images.template}}→{{sec.images.bid}}</span>
         <el-tag :type="secStatusType[sec.status]" size="small">{{sec.status_label}}</el-tag>
@@ -330,11 +380,26 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
         <code>{{ruleText(f.rule_id)}}</code>
        </div>
        <div v-if="sec.rows.length" class="diff-table">
-        <div class="diff-head"><span>招标模板原文 / 规定格式</span><span>我方投标文件</span></div>
+        <div class="diff-head"><span>{{isExcel?"招标模板工作表（原文）":"招标模板原文 / 规定格式"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件"}}</span></div>
         <template v-for="(r,ri) in sec.rows" :key="ri">
          <div v-if="r.type==='pair'" class="diff-row" :class="rowClass(r)">
           <div class="cell t">{{r.t}}<div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
           <div class="cell b">{{r.b}}<div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
+         </div>
+         <div v-else-if="r.type==='sheet_row'" class="diff-row sheet-row" :class="rowClass(r)">
+          <div class="cell t" :data-row="r.row">
+           <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+            <div v-for="c in r.t_cells" :key="'rt-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="c.span>1?{gridColumn:`span ${c.span}`}:undefined" :title="c.coord">{{c.value}}</div>
+           </div>
+           <span v-else class="empty">（模板无此行）</span>
+           <small v-if="r.note">{{r.note}}</small>
+          </div>
+          <div class="cell b" :data-row="r.row">
+           <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+            <div v-for="c in r.b_cells" :key="'rb-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="c.span>1?{gridColumn:`span ${c.span}`}:undefined" :title="c.coord">{{c.value}}</div>
+           </div>
+           <span v-else class="empty">（我方无此行）</span>
+          </div>
          </div>
          <div v-else-if="r.type==='added'" class="diff-row row-added">
           <div class="cell t empty">（模板无）</div>
@@ -352,6 +417,21 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
           <div class="cell b">
            <div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
            <span v-else class="empty">（我方无）</span>
+          </div>
+         </div>
+         <div v-else-if="r.type==='table_row'" class="diff-row sheet-row" :class="rowClass(r)">
+          <div class="cell t" :data-row="r.row">
+           <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+            <div v-for="(c,ci) in r.t_cells" :key="'rwt-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+           </div>
+           <span v-else class="empty">（模板无此行）</span>
+           <small v-if="r.note">{{r.note}}</small>
+          </div>
+          <div class="cell b" :data-row="r.row">
+           <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
+            <div v-for="(c,ci) in r.b_cells" :key="'rwb-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+           </div>
+           <span v-else class="empty">（我方无此行）</span>
           </div>
          </div>
          <div v-else-if="r.type.startsWith('table_')" class="diff-row" :class="rowClass(r)">
@@ -376,7 +456,7 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
   <div v-else class="empty-view"><p>还没有智能检测结果。</p><el-button type="primary" @click="goView('home')">去上传文件</el-button></div>
   </template>
 
-  <footer>投标文件完整性检测工作台 · 原始模板只读 · 结果仅覆盖已配置检测规则</footer>
+  <footer>投标文件完整性检测工作台 · 本地离线处理 · 原始模板只读</footer>
  </main>
 </div>
 </template>
