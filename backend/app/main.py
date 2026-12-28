@@ -456,27 +456,32 @@ def validate_smart_job_id(job_id:str):
 
 
 @app.post("/api/smart/word-detect")
-async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...)):
+async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[UploadFile]=File(...)):
     if Path(tender_file.filename or "").suffix.lower() != ".docx":
         raise HTTPException(400,"招标文件必须为 DOCX")
-    if Path(bid_file.filename or "").suffix.lower() != ".docx":
+    if not bid_file or any(Path(f.filename or "").suffix.lower() != ".docx" for f in bid_file):
         raise HTTPException(400,"我方投标文件必须为 DOCX")
+    names=[Path(f.filename.replace("\\","/")).name for f in bid_file]
+    if len(set(names))!=len(names):
+        raise HTTPException(400,"投标分册存在同名文件，请重命名后再上传")
     job_id=uuid.uuid4().hex[:12]
     folder=JOBS/job_id
     folder.mkdir(parents=True,exist_ok=False)
     try:
         tender_path=folder/"tender.docx"
-        bid_path=folder/"bid.docx"
+        paths=[folder/("bid.docx" if i==0 else f"bid_{i+1}.docx") for i in range(len(names))]
         await save_upload(tender_file,tender_path)
-        await save_upload(bid_file,bid_path)
+        for upload,path in zip(bid_file,paths):
+            await save_upload(upload,path)
         write_state(job_id,{"job_id":job_id,"status":"running","progress":20,
-            "message":"正在自动定位招标文件格式章节并比对","files":2,
-            "tender_file":tender_file.filename,"bid_file":bid_file.filename,
+            "message":"正在自动定位招标文件格式章节并比对","files":1+len(paths),
+            "tender_file":tender_file.filename,"bid_file":"、".join(names),"bid_files":names,
             "created_at":time.time()})
         sys.path.insert(0,str(ROOT))
-        from smart_word_compare import analyze_pair, render_html
+        from smart_word_compare import analyze_volumes, render_html
         asset_dir=folder/"align_assets"
-        result=await run_in_threadpool(analyze_pair,tender_path,bid_path,asset_dir,f"/api/smart/asset/{job_id}")
+        result=await run_in_threadpool(analyze_volumes,tender_path,paths,asset_dir,f"/api/smart/asset/{job_id}",names)
+        result["tender_file"]=tender_file.filename
         (folder/"smart_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
         (folder/"smart_report.html").write_text(render_html(result),encoding="utf-8")
         write_state(job_id,{"job_id":job_id,"status":"completed","progress":100,
@@ -484,7 +489,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:UploadFil
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
             "tender_file":tender_file.filename,
-            "bid_file":bid_file.filename,"created_at":time.time(),"finished_at":time.time()})
+            "bid_file":"、".join(names),"bid_files":names,"created_at":time.time(),"finished_at":time.time()})
         return {"job_id":job_id,"status":result["status"],"result":result,
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}

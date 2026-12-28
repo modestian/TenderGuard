@@ -2,7 +2,9 @@ from pathlib import Path
 from io import BytesIO
 from zipfile import ZipFile
 from collections import Counter
-import hashlib, html, json, math, posixpath, re, time
+import hashlib, html, json, posixpath, re, time
+from datetime import date, time as clock_time, timedelta
+from decimal import Decimal
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 
@@ -96,18 +98,20 @@ def _cell_equal(a, b):
     if a is None and b is None:
         return True
     if isinstance(a, bool) or isinstance(b, bool):
-        return a == b
+        return type(a) is type(b) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)
+        return Decimal(str(a)) == Decimal(str(b))
     return a == b
 
 
-def _norm_formula(v):
-    s = str(v or '').strip()
-    if s.startswith('='):
-        s = s[1:]
-    s = re.sub(r'\s+', '', s).replace('_xlfn.', '')
-    return s.upper()
+def _report_value(value):
+    if isinstance(value, (date, clock_time)):
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return str(value)
+    if hasattr(value, 'text') and hasattr(value, 'ref'):
+        return f'{value.ref}: {value.text}'
+    return value
 
 
 def _display_value(v):
@@ -116,7 +120,7 @@ def _display_value(v):
         return ''
     if isinstance(v, bool):
         return 'TRUE' if v else 'FALSE'
-    return str(v)
+    return str(_report_value(v))
 
 
 def _placeholder_segments(text):
@@ -232,23 +236,20 @@ def _sheet_images(ws, side, sheet_index, asset_dir, asset_prefix):
 def _merged_maps(ws):
     spans, covered = {}, set()
     for rng in ws.merged_cells.ranges:
-        if rng.min_row == rng.max_row:
-            spans[(rng.min_row, rng.min_col)] = (rng.min_col, rng.min_row, rng.max_col - rng.min_col + 1)
-            for c in range(rng.min_col + 1, rng.max_col + 1):
-                covered.add((rng.min_row, c))
-        else:
-            spans[(rng.min_row, rng.min_col)] = (rng.min_col, rng.min_row, 1)
-            for r in range(rng.min_row, rng.max_row + 1):
-                for c in range(rng.min_col, rng.max_col + 1):
-                    if (r, c) != (rng.min_row, rng.min_col):
-                        covered.add((r, c))
+        # Each preview row is an independent grid. Reserve the same columns
+        # on continuation rows so cells to the right retain their coordinates.
+        for r in range(rng.min_row, rng.max_row + 1):
+            spans[(r, rng.min_col)] = (rng.min_col, rng.min_row, rng.max_col - rng.min_col + 1)
+            for c in range(rng.min_col, rng.max_col + 1):
+                if (r, c) != (rng.min_row, rng.min_col):
+                    covered.add((r, c))
     return spans, covered
 
 
 def _row_cells(ws, row, ncols, spans, covered):
     cells = []
     for col in range(1, ncols + 1):
-        if (row, col) in covered:
+        if (row, col) in covered and (row, col) not in spans:
             continue
         span = 1
         key = (row, col)
@@ -272,6 +273,17 @@ def _col_letter(col):
         col, rem = divmod(col - 1, 26)
         s = chr(65 + rem) + s
     return s
+
+
+def _dimension_changed(old, new):
+    if old is None or new is None:
+        return old != new
+    return abs(old - new) > 0.5
+
+
+def _column_map(ws):
+    return {col: dim for dim in ws.column_dimensions.values()
+            for col in range(dim.min, dim.max + 1)}
 
 
 def _col_weights(t_ws, b_ws, ncols):
@@ -356,10 +368,11 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
                 add('FIXED_CELL_CLEARED', 'critical', f'固定单元格 {coord} 内容被清空',
                     location=coord, row=row, before=old_val, after=new_val)
                 state = 'bad'; coord_state = 'bad'; row_has_change.add(row)
-            elif isinstance(old_val, str) and old_val.startswith('='):
-                if not (isinstance(new_val, str) and _norm_formula(old_val) == _norm_formula(new_val)):
+            elif old_cell.data_type == 'f' or new_cell.data_type == 'f':
+                # Spaces may be intersection operators or part of a quoted literal.
+                if old_cell.data_type != new_cell.data_type or _report_value(old_val) != _report_value(new_val):
                     add('FORMULA_CHANGED', 'critical',
-                        f'固定公式单元格 {coord} 被修改：{old_val} → {new_val}',
+                        f'单元格 {coord} 的公式或类型被修改：{_display_value(old_val)} → {_display_value(new_val)}',
                         location=coord, row=row, before=old_val, after=new_val)
                     state = 'bad'; coord_state = 'bad'; row_has_change.add(row)
                 else:
@@ -377,11 +390,6 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
                         state = 'review'; coord_state = 'fill'
                     else:
                         state = 'fill'; coord_state = 'fill'
-                elif isinstance(new_val, str) and new_val.startswith('='):
-                    add('FORMULA_CHANGED', 'critical',
-                        f'固定单元格 {coord} 被改为公式：{old_val} → {new_val}',
-                        location=coord, row=row, before=old_val, after=new_val)
-                    state = 'bad'; coord_state = 'bad'; row_has_change.add(row)
                 else:
                     add('FIXED_CELL_CHANGED', 'critical',
                         f'固定单元格 {coord} 内容被修改：{_display_value(old_val)} → {_display_value(new_val)}',
@@ -390,8 +398,8 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
             else:
                 coord_state = 'fixed'
             # Style check for cells inside the original template range.
-            if old_cell is not None and new_style is not None and (row, col) not in t_covered:
-                if _style_sig(old_cell) != _style_sig(new_style):
+            if old_cell is not None and (new_style is not None or old_cell.has_style):
+                if new_style is None or _style_sig(old_cell) != _style_sig(new_style):
                     if state in ('fill', 'review'):
                         add('FILLED_CELL_STYLE_CHANGED', 'manual_review',
                             f'填写单元格 {coord} 后格式发生变化，请确认是否符合模板要求',
@@ -442,23 +450,49 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
                 if bcell is not None and not _is_blank(bcell.value):
                     b_nonempty += 1
 
-    # Row heights and column widths (layout changes caused by filling are review items).
+    # Compare effective dimensions, including grouped columns and removed overrides.
+    critical_rows = set()
+    default_rows = []
+    populated_rows = {row for (row, _), cell in t_ws._cells.items() if not _is_blank(cell.value)}
     for row in range(1, t_max_row + 1):
-        th = t_ws.row_dimensions[row].height if row in t_ws.row_dimensions else None
-        bh = b_ws.row_dimensions[row].height if row in b_ws.row_dimensions else None
-        if th is not None and bh is not None and abs(th - bh) > 0.5:
+        td, bd = t_ws.row_dimensions.get(row), b_ws.row_dimensions.get(row)
+        th = td.height if td and td.height is not None else t_ws.sheet_format.defaultRowHeight
+        bh = bd.height if bd and bd.height is not None else b_ws.sheet_format.defaultRowHeight
+        if bool(td and td.hidden) != bool(bd and bd.hidden):
+            add('ROW_VISIBILITY_CHANGED', 'critical', f'第 {row} 行被{"隐藏" if bd and bd.hidden else "取消隐藏"}',
+                location=f'row:{row}', row=row)
+            critical_rows.add(row)
+        if _dimension_changed(th, bh):
+            if (td is None or td.height is None) and (bd is None or bd.height is None):
+                if row in populated_rows:
+                    default_rows.append(row)
+                continue
             sev = 'manual_review' if row in row_has_fill else 'critical'
             add('ROW_HEIGHT_CHANGED', sev, f'第 {row} 行行高变化：{th} → {bh}',
                 location=f'row:{row}', row=row, before=th, after=bh)
-            if sev == 'manual_review':
-                row_has_change.add(row)
+            (critical_rows if sev == 'critical' else row_has_change).add(row)
+    if default_rows:
+        add('ROW_HEIGHT_CHANGED', 'manual_review',
+            f'默认行高变化，影响 {len(default_rows)} 个有内容的模板行', location='defaultRowHeight',
+            before=t_ws.sheet_format.defaultRowHeight, after=b_ws.sheet_format.defaultRowHeight)
+        row_has_change.update(default_rows)
+    t_dims, b_dims = _column_map(t_ws), _column_map(b_ws)
+    if _dimension_changed(t_ws.sheet_format.defaultColWidth, b_ws.sheet_format.defaultColWidth):
+        add('COLUMN_WIDTH_CHANGED', 'manual_review', '工作表默认列宽变化', location='defaultColWidth',
+            before=t_ws.sheet_format.defaultColWidth, after=b_ws.sheet_format.defaultColWidth)
     for col in range(1, t_max_col + 1):
         letter = _col_letter(col)
-        tw = t_ws.column_dimensions[letter].width if letter in t_ws.column_dimensions else None
-        bw = b_ws.column_dimensions[letter].width if letter in b_ws.column_dimensions else None
-        if tw is not None and bw is not None and abs(tw - bw) > 0.5:
+        td, bd = t_dims.get(col), b_dims.get(col)
+        tw = td.width if td else t_ws.sheet_format.defaultColWidth
+        bw = bd.width if bd else b_ws.sheet_format.defaultColWidth
+        if bool(td and td.hidden) != bool(bd and bd.hidden):
+            add('COLUMN_VISIBILITY_CHANGED', 'critical', f'{letter} 列被{"隐藏" if bd and bd.hidden else "取消隐藏"}',
+                location=f'col:{letter}')
+        if td is None and bd is None:
+            continue
+        if _dimension_changed(tw, bw):
             sev = 'manual_review' if col in col_has_fill else 'critical'
-            add('COLUMN_WIDTH_CHANGED', sev, f'{letter} 列列宽变化：{round(tw, 2)} → {round(bw, 2)}',
+            add('COLUMN_WIDTH_CHANGED', sev, f'{letter} 列列宽变化：{tw if tw is not None else "默认"} → {bw if bw is not None else "默认"}',
                 location=f'col:{letter}', before=tw, after=bw)
 
     # Images per worksheet.
@@ -506,7 +540,7 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
             kind = info['coord_state'] if info else ('fixed' if _norm_text(c['raw']) is not None else 'empty')
             if row > t_max_row:
                 kind = 'empty'
-            t_cells.append({'coord': c['coord'], 'value': c['value'], 'kind': kind, 'span': c['span']})
+            t_cells.append({'coord': c['coord'], 'col': c['col'], 'value': c['value'], 'kind': kind, 'span': c['span']})
         for c in b_cells_in:
             key = (row, c['col'])
             info = cell_states.get(key)
@@ -516,13 +550,13 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
                 kind = 'fixed' if _norm_text(c['raw']) is not None else 'empty'
                 if row > t_max_row and kind == 'fixed':
                     kind = 'review'
-            b_cells.append({'coord': c['coord'], 'value': c['value'], 'kind': kind, 'span': c['span']})
+            b_cells.append({'coord': c['coord'], 'col': c['col'], 'value': c['value'], 'kind': kind, 'span': c['span']})
         if not t_cells and not b_cells:
             continue
         row_sev = None
         row_states = [cell_states.get((row, c['col']), {}).get('state') for c in t_cells_in]
         row_states += [cell_states.get((row, c['col']), {}).get('state') for c in b_cells_in]
-        if any(s == 'bad' for s in row_states if s):
+        if row in critical_rows or any(s == 'bad' for s in row_states if s):
             row_sev = 'critical'
         elif any(s == 'review' for s in row_states if s):
             row_sev = 'review'
@@ -600,7 +634,7 @@ def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_pref
             def add(rule_id, severity, message, location=None, before=None, after=None,
                     row=None, **extra):
                 item = {'rule_id': rule_id, 'severity': severity, 'message': message,
-                        'location': location, 'before': before, 'after': after,
+                        'location': location, 'before': _report_value(before), 'after': _report_value(after),
                         'row': row, 'section_id': sec_id_local,
                         'section_title': section_title, 'section_index': section_index}
                 item.update(extra)
@@ -661,7 +695,7 @@ def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_pref
             rows.append({
                 'type': 'sheet_row', 'row': row, 'cols': ncols, 'col_weights': weights,
                 'status': 'added', 't_cells': [],
-                'b_cells': [{'coord': c['coord'], 'value': c['value'],
+                'b_cells': [{'coord': c['coord'], 'col': c['col'], 'value': c['value'],
                              'kind': 'review' if _norm_text(c['raw']) is not None else 'empty',
                              'span': c['span']} for c in cells],
                 'note': '',

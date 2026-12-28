@@ -238,11 +238,13 @@ def analyze_paragraph_match(t_text, b_text):
         }
     b_parts = []
     prev_end = 0
+    leading_slot = bool(tokens) and (tokens[0]['kind'] == 'fill' or
+                                     re.match(r'^\s*(?:[_＿]+|…{2,}|\.{3,})', tokens[0]['text']))
     for idx, (seg, orig_start, orig_end) in enumerate(matches):
         gap = b_raw[prev_end:orig_start]
         gap_text = gap.strip()
         if gap_text:
-            b_parts.append({'kind': 'fill', 'text': gap_text})
+            b_parts.append({'kind': 'fill' if idx or leading_slot else 'extra', 'text': gap_text})
         b_parts.append({'kind': 'fixed', 'text': b_raw[orig_start:orig_end]})
         prev_end = orig_end
     tail = b_raw[prev_end:].strip()
@@ -442,7 +444,7 @@ def _image_url_for_rid(doc, rid, ctx):
     if ctx.get('dir') is not None:
         target_dir = Path(ctx['dir'])
         target_dir.mkdir(parents=True, exist_ok=True)
-        name = f'img_{len(cache) + 1:03d}.{ext}'
+        name = f'{ctx.get("file_prefix", "")}img_{len(cache) + 1:03d}.{ext}'
         (target_dir / name).write_bytes(data)
         url = f'{ctx["prefix"]}/{name}'
     else:
@@ -479,7 +481,9 @@ def extract_blocks(doc, image_ctx=None):
             t = Table(child, doc)
             rows = []
             spans = []
+            vertical = []
             for r in t.rows:
+                vertical.append(tuple(tc.vMerge for tc in r._tr.tc_lst))
                 cells = list(r.cells)
                 rows.append([clean_text(c.text) for c in cells])
                 tcs = [c._tc for c in cells]
@@ -518,7 +522,7 @@ def extract_blocks(doc, image_ctx=None):
                 'rows': rows,
                 'nr': len(rows),
                 'nc': ncols,
-                'spans': spans,
+                'spans': spans, 'vertical': vertical,
                 'col_weights': col_weights,
                 'images': image_count,
                 'image_urls': image_urls,
@@ -1040,6 +1044,25 @@ def _table_row_checkable(row, spans):
     return fixed
 
 
+def _matches_table_slots(template, value):
+    """Match only explicit slots. Literal prefixes and suffixes stay anchored."""
+    parts = ['']
+    for token in paragraph_tokens(template):
+        if token['kind'] == 'fill':
+            parts.append('')
+            continue
+        chunks = re.split(r'[_＿]+|…{2,}|\.{3,}', token['text'])
+        parts[-1] += _cell_syn(chunks[0])
+        parts.extend(_cell_syn(c) for c in chunks[1:])
+    if template.endswith(('：', ':')):
+        parts.append('')
+    if len(parts) < 2 or not value.startswith(parts[0]) or not value.endswith(parts[-1]):
+        return False
+    end = len(value) - len(parts[-1])
+    middle = [p for p in parts[1:-1] if p]
+    return end >= len(parts[0]) and (not middle or segments_match(middle, value[len(parts[0]):end]))
+
+
 def _classify_table_cell(t_text, b_text, row_no, col_no):
     t_clean, b_clean = clean_text(t_text), clean_text(b_text)
     t_syn, b_syn = _cell_syn(t_clean), _cell_syn(b_clean)
@@ -1049,14 +1072,17 @@ def _classify_table_cell(t_text, b_text, row_no, col_no):
         return 'empty', 'empty', False, None
     if t_syn == b_syn:
         return 'fixed', 'fixed', False, None
-    segs = fixed_segments(t_clean)
-    if not segs:
+    if t_syn in ('姓名', '身份证号', '身份证号码', '联系电话', '手机号码', '邮政编码') and re.fullmatch(
+            re.escape(t_syn) + r'[:：].+', b_syn):
+        return 'review', 'review', True, {
+            'severity': 'manual_review', 'rule_id': 'TABLE_LABEL_FILLED',
+            'location': f'table_row:{row_no},col:{col_no}',
+            'message': f'表格第 {row_no} 行第 {col_no} 列在“{t_clean}”后补填了内容，请确认填写位置。',
+        }
+    if _matches_table_slots(t_clean, b_syn):
         if b_syn:
             return 'fill', 'fill', True, None
         return 'fixed', 'empty', False, None
-    segs_syn = [_cell_syn(s) for s in segs]
-    if b_syn and segments_match(segs_syn, b_syn):
-        return 'fill', 'fill', True, None
     loc = f'table_row:{row_no},col:{col_no}'
     if not b_syn:
         return 'bad', 'bad', False, {
@@ -1072,21 +1098,22 @@ def _classify_table_cell(t_text, b_text, row_no, col_no):
 def _table_row_similarity(trow, brow, tspans, bspans):
     tlog, blog = _logical_table_cells(trow, tspans), _logical_table_cells(brow, bspans)
     fixed = []
-    for c in tlog:
+    for index, c in enumerate(tlog):
         text = clean_text(c['text'])
         n = _cell_syn(text)
         if not n or n in ('示例', '……', '...'):
             continue
         segs = [_cell_syn(s) for s in fixed_segments(text)]
         if segs:
-            fixed.append((c, text, n, segs))
+            fixed.append((c, text, n, segs, index))
     if not fixed:
         return 0.85
     if len(fixed) == 1 and fixed[0][0]['start'] == 0 and re.fullmatch(r'\d+', fixed[0][2]):
         return 1.0
     scores = []
-    for c, text, n, segs in fixed:
-        btext = _table_overlap_text(blog, c['start'], c['span'])
+    for c, text, n, segs, index in fixed:
+        btext = (blog[index]['text'] if len(tlog) == len(blog)
+                 else _table_overlap_text(blog, c['start'], c['span']))
         bn = _cell_syn(btext)
         if not bn:
             scores.append(0.0)
@@ -1167,10 +1194,18 @@ def compare_table_rows(tb, bb, with_rows=False):
     if len(weights) < ncols:
         weights = weights + [10.0] * (ncols - len(weights))
     detail_rows = []
-    for op in _align_table_rows(tb, bb):
+    # Exclude illustrative rows before alignment so they cannot consume real rows.
+    indices = [i for i, row in enumerate(trows) if not _example_row(row)]
+    required = dict(tb, rows=[trows[i] for i in indices],
+                    spans=[tspans[i] if i < len(tspans) else None for i in indices])
+    candidates = [i for i, row in enumerate(brows)
+                  if not (_example_row(row) and row in trows)]
+    actual = dict(bb, rows=[brows[i] for i in candidates],
+                  spans=[bspans[i] if i < len(bspans) else None for i in candidates])
+    for op in _align_table_rows(required, actual):
         mode = op[0]
         if mode == 't':
-            ti = op[1]
+            ti = indices[op[1]]
             trow = trows[ti]
             tspan = tspans[ti] if ti < len(tspans) else None
             fixed = _table_row_checkable(trow, tspan)
@@ -1191,7 +1226,7 @@ def compare_table_rows(tb, bb, with_rows=False):
             })
             continue
         if mode == 'b':
-            bi = op[1]
+            bi = candidates[op[1]]
             brow = brows[bi]
             bspan = bspans[bi] if bi < len(bspans) else None
             b_kinds = {c['start']: ('review' if normalize(c['text']) else 'empty')
@@ -1204,16 +1239,27 @@ def compare_table_rows(tb, bb, with_rows=False):
                 'note': '模板中无此行，请确认是否属于允许增补内容',
             })
             continue
-        ti, bi = op[1], op[2]
+        ti, bi = indices[op[1]], candidates[op[2]]
         trow, brow = trows[ti], brows[bi]
         tspan = tspans[ti] if ti < len(tspans) else None
         bspan = bspans[bi] if bi < len(bspans) else None
         tlog, blog = _logical_table_cells(trow, tspan), _logical_table_cells(brow, bspan)
         t_kinds, b_kinds = {}, {}
         row_findings = []
-        for c in tlog:
+        vertical_changed = (tb.get('vertical') and bb.get('vertical')
+                            and tb['vertical'][ti] != bb['vertical'][bi])
+        # A changed grid width is already reported once at the table level.
+        if (tspan and bspan and len(tspan) == len(bspan) and tspan != bspan) or vertical_changed:
+            change = {'rule_id': 'TABLE_STRUCTURE_CHANGED', 'severity': 'manual_review',
+                      'row': ti + 1, 'location': f'table_row:{ti + 1}',
+                      'message': f'第 {ti + 1} 行单元格合并范围或列数发生变化，请核对。'}
+            findings.append(change)
+            row_findings.append(change)
+        # Word can repartition the underlying grid without moving visible cells.
+        for index, c in enumerate(tlog):
             t_text = c['text']
-            b_text = _table_overlap_text(blog, c['start'], c['span'])
+            peer = blog[index] if len(tlog) == len(blog) else None
+            b_text = peer['text'] if peer else _table_overlap_text(blog, c['start'], c['span'])
             t_kind, b_kind, is_fill, finding = _classify_table_cell(
                 t_text, b_text, ti + 1, c['start'] + 1)
             if is_fill:
@@ -1224,7 +1270,7 @@ def compare_table_rows(tb, bb, with_rows=False):
                 findings.append(item)
                 row_findings.append(item)
             t_kinds[c['start']] = t_kind
-            b_kinds[c['start']] = b_kind
+            b_kinds[peer['start'] if peer else c['start']] = b_kind
         # Candidate cells that start inside a template cell or outside template columns.
         for c in blog:
             if c['start'] in b_kinds:
@@ -1238,7 +1284,7 @@ def compare_table_rows(tb, bb, with_rows=False):
                 b_kinds[c['start']] = owner
             else:
                 b_kinds[c['start']] = 'review' if normalize(c['text']) else 'empty'
-        row_status = 'critical' if row_findings else ('filled' if any(v == 'fill' for v in t_kinds.values()) else 'unchanged')
+        row_status = 'critical' if any(f['severity'] == 'critical' for f in row_findings) else 'review' if row_findings else ('filled' if any(v == 'fill' for v in t_kinds.values()) else 'unchanged')
         detail_rows.append({
             'type': 'table_row', 'row': ti + 1, 'cols': ncols, 'col_weights': weights,
             'status': row_status,
@@ -1355,12 +1401,13 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             findings.extend(t_findings)
             fills += t_fills
             t_meaningful = len(_meaningful_rows(tb.get('rows', [])))
-            structure_changed = t_meaningful != bb.get('nr', 0) or tb.get('nc') != bb.get('nc')
+            b_meaningful = len(_meaningful_rows(bb.get('rows', [])))
+            structure_changed = t_meaningful != b_meaningful or tb.get('nc') != bb.get('nc')
             if structure_changed:
                 findings.append({
                     'severity': 'manual_review',
                     'rule_id': 'TABLE_STRUCTURE_CHANGED',
-                    'message': f'表格行列数与模板不同：模板有效 {t_meaningful}行×{tb.get("nc")}列 → 我方 {bb.get("nr")}行×{bb.get("nc")}列，请核对是否仅因填写/增补行。',
+                    'message': f'表格行列数与模板不同：模板有效 {t_meaningful}行×{tb.get("nc")}列 → 我方有效 {b_meaningful}行×{bb.get("nc")}列，请核对是否仅因填写/增补行。',
                 })
             rows.extend(t_rows)
             j = best_k + 1
@@ -1420,6 +1467,9 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 })
             if t_norm == bb.get('norm', ''):
                 add_row(rows, 'pair', t=t_text, b=b_text, status='same', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
+            elif parsed and parsed.get('has_extra'):
+                add_row(rows, 'pair', t=t_text, b=b_text, status='review', note='固定文字外有新增内容',
+                        t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
             else:
                 fills += 1
                 add_row(rows, 'pair', t=t_text, b=b_text, status='filled', note='按模板填写', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
@@ -1706,13 +1756,17 @@ def is_section_title_dup(block, sec):
     return _title_key(text) == _title_key(sec['title'])
 
 
+def _example_row(row):
+    return bool(row) and normalize(row[0]) in ('示例', '……', '...')
+
+
 def _meaningful_rows(rows):
     out = []
     for row in rows or []:
         cells = [normalize(c) for c in row]
         if not any(cells):
             continue
-        if cells[0] in ('示例', '……', '...'):
+        if _example_row(row):
             continue
         out.append(row)
     return out
@@ -1726,23 +1780,49 @@ def _status_label(status):
 
 
 def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
-    tender_doc = Document(str(tender_path))
-    bid_doc = Document(str(bid_path))
-    t_ctx = None
-    b_ctx = None
-    if asset_dir is not None:
-        base = Path(asset_dir)
-        t_ctx = {'dir': base / 'tender', 'prefix': f'{asset_prefix}/tender', 'cache': {}}
-        b_ctx = {'dir': base / 'bid', 'prefix': f'{asset_prefix}/bid', 'cache': {}}
-    t_blocks = extract_blocks(tender_doc, t_ctx)
-    b_blocks = extract_blocks(bid_doc, b_ctx)
+    return analyze_volumes(tender_path, [bid_path], asset_dir, asset_prefix)
+
+
+def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=None):
+    paths = list(paths)
+    names = names or [Path(path).name for path in paths]
+    if not paths or len(names) != len(paths):
+        raise ValueError('请提供投标文件及其对应文件名')
+
+    def read_blocks(path, side, prefix=''):
+        ctx = None
+        if asset_dir is not None:
+            ctx = {'dir': Path(asset_dir) / side, 'prefix': f'{asset_prefix}/{side}',
+                   'file_prefix': prefix, 'cache': {}}
+        return extract_blocks(Document(str(path)), ctx)
+
+    t_blocks = read_blocks(tender_path, 'tender')
     chap = find_format_chapter(t_blocks)
     if not chap:
         raise ValueError('未在招标文件中自动定位到“投标/响应/应答文件格式”章节')
     t_sections = extract_template_sections(t_blocks, chap)
     if not t_sections:
         raise ValueError('已定位到格式章节，但未能自动拆分出章节条目')
-    b_sections = extract_bid_sections(b_blocks, t_sections)
+    b_blocks, b_sections = [], []
+    for number, (path, name) in enumerate(zip(paths, names), 1):
+        blocks = read_blocks(path, 'bid', f'v{number}_' if len(paths) > 1 else '')
+        entries = extract_bid_sections(blocks, t_sections)
+        if not entries:
+            # One-section volumes may lack a sequence of numbered headings.
+            keys = {main_title(t['title']) for t in t_sections}
+            hits = [(i, b['text']) for i, b in enumerate(blocks)
+                    if b['kind'] == 'paragraph' and not b['style'].lower().startswith('toc')
+                    and _is_usable_heading(b['text']) and main_title(b['text']) in keys]
+            if len(hits) == 1:
+                start, title = hits[0]
+                entries = [dict(start=start, end=len(blocks), title=title, ord=_heading_ord(title))]
+        if not entries:
+            raise ValueError(f'无法识别“{name}”中的投标章节，请检查文件及标题格式')
+        offset = len(b_blocks)
+        b_blocks.extend(blocks)
+        for entry in entries:
+            b_sections.append(dict(entry, start=offset + entry['start'], end=offset + entry['end'],
+                                   source_file=name, volume=number))
     section_matches = match_sections_global(t_sections, b_sections)
     used_b = set(section_matches.values())
     sections = []
@@ -1777,6 +1857,7 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
             'title': title,
             'template_title': t_sec['title'],
             'bid_title': bid_title,
+            'source_file': b_sections[b_idx]['source_file'] if b_idx is not None else '',
             'status': res['status'],
             'status_label': _status_label(res['status']),
             'fill_count': res['fill_count'],
@@ -1790,6 +1871,7 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
         sections.append(sec_out)
         for f in res['findings']:
             item = dict(f)
+            item['source_file'] = sec_out['source_file']
             item['section_id'] = sec_id
             item['section_title'] = title
             item['section_index'] = idx + 1
@@ -1807,6 +1889,7 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
             'title': b_sec['title'],
             'template_title': '',
             'bid_title': b_sec['title'],
+            'source_file': b_sec['source_file'],
             'status': 'extra',
             'status_label': _status_label('extra'),
             'fill_count': 0,
@@ -1820,6 +1903,7 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
         sections.append(sec_out)
         for f in res['findings']:
             item = dict(f)
+            item['source_file'] = sec_out['source_file']
             item['section_id'] = sec_id
             item['section_title'] = b_sec['title']
             item['section_index'] = sec_idx
@@ -1840,7 +1924,7 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
         'overall_status': overall,
         'generated_at': time.strftime('%Y-%m-%d %H:%M:%S'),
         'tender_file': Path(tender_path).name,
-        'bid_file': Path(bid_path).name,
+        'bid_file': '、'.join(names), 'bid_files': names,
         'format_chapter': {
             'heading': chap['heading'],
             'paragraph_start': chap['paragraph_start'],
@@ -1986,6 +2070,7 @@ _REPORT_RULE_LABELS = {
     'TABLE_STRUCTURE_CHANGED': '表格结构变化', 'TEMPLATE_ITEM_REWRITTEN': '模板条目改写',
     'TEMPLATE_SECTION_MISSING': '模板章节缺失', 'TEMPLATE_TABLE_MISSING': '模板表格缺失',
     'TEMPLATE_TEXT_MISSING': '模板文字缺失',
+    'TABLE_LABEL_FILLED': '表格标签后填写',
     'TABLE_FIXED_CELL_CHANGED': '表格固定单元格改动',
     'TABLE_FIXED_CELL_CLEARED': '表格固定单元格被清空',
 }
@@ -2060,6 +2145,7 @@ table.rowtbl{margin-top:2px}
         sev_cls = {'critical': 'crit', 'review': 'warn', 'filled': 'info', 'extra': 'warn', 'missing': 'crit'}.get(sec['status'], 'info')
         out.append(f"<details {'open' if sec['status'] in ('critical', 'missing') else ''}><summary>"
                    f"{sec['index']:02d} · {e(sec['title'])} "
+                   f"{e(sec.get('source_file', '')) if len(result.get('bid_files', [])) > 1 else ''} "
                    f"<span class='tag {sev_cls}' style='float:right'>{e(sec['status_label'])}</span>"
                    f"<span class='right'>模板 {sec['template_blocks']} 段 / 我方 {sec['bid_blocks']} 段 · 填写 {sec['fill_count']} 处</span></summary>")
         if sec.get('findings'):

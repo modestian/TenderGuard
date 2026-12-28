@@ -2,13 +2,15 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import axios from "axios";
 const uploads = computed(() => [
     { key: "tender", title: "招标文件", hint: "招标方提供的原始模板", file: smartTender.value },
-    { key: "bid", title: "我方投标文件", hint: "已填写的待核对文件", file: smartBid.value }
+    { key: "bid", title: "我方投标文件", hint: "投标文件或多个 Word 分册", file: smartBid.value }
 ]);
 function fileSize(bytes) {
     return bytes < 1048576 ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
 }
 const api = axios.create({ baseURL: "http://127.0.0.1:8000/api" });
-const smartTender = ref(null), smartBid = ref(null);
+const smartTender = ref(null), smartBids = ref([]);
+const smartBid = computed(() => smartBids.value[0] || null);
+const multiResult = computed(() => smartResult.value?.bid_files?.length > 1);
 const smartBusy = ref(false), smartError = ref(""), smartJobId = ref(""), smartResult = ref(null);
 const smartDrag = ref("");
 const alignedSections = computed(() => (smartResult.value?.sections || []).filter(s => s.status !== "extra"));
@@ -21,10 +23,10 @@ const activeAlignedIndex = computed(() => {
 const sectionFilter = ref("all");
 const expanded = reactive({});
 const activeView = ref("home");
-const smartReady = computed(() => !!smartTender.value && !!smartBid.value);
+const smartReady = computed(() => !!smartTender.value && !!smartBid.value && fileKind(smartTender.value) === fileKind(smartBid.value));
 const isExcel = computed(() => smartResult.value?.kind === "excel" || (!smartResult.value && fileKind(smartTender.value || smartBid.value) === "xlsx"));
 const smartFileExt = computed(() => smartTender.value?.name.toLowerCase().endsWith(".xlsx") ? "xlsx" : "docx");
-const smartLoadingText = computed(() => smartFileExt.value === "xlsx" ? "正在逐个工作表比对单元格、公式、格式与图片，请稍候…" : "正在自动定位格式章节、拆分章节结构并逐段比对我方文件，请稍候…");
+const smartLoadingText = computed(() => smartFileExt.value === "xlsx" ? "正在逐个工作表比对单元格、公式、格式与图片，请稍候…" : "正在定位模板章节并核对投标文件，大文件可能需要几分钟…");
 function fileKind(file) { return file && file.name.toLowerCase().endsWith(".xlsx") ? "xlsx" : "docx"; }
 function goView(view) {
     if ((view === "compare" || view === "risks") && !smartResult.value)
@@ -39,54 +41,65 @@ function goView(view) {
 const statusMeta = {
     critical: { label: "严重风险", type: "danger", hint: "发现可能导致废标的固定内容改动，请立即逐项核对。" },
     review_required: { label: "需人工复核", type: "warning", hint: "固定文字基本一致，但存在格式、结构或增补内容差异，请人工确认。" },
-    no_configured_rule_violation: { label: "未发现违规", type: "success", hint: "未发现模板固定内容被修改。" }
+    no_configured_rule_violation: { label: "未发现规则异常", type: "success", hint: "未发现模板固定内容被修改。" }
 };
 const secStatusType = { critical: "danger", review: "warning", filled: "primary", unchanged: "success", extra: "warning", missing: "danger" };
 const sevLabel = { critical: "严重", manual_review: "复核", info: "提示" };
 const sevType = { critical: "danger", manual_review: "warning", info: "info" };
-const statusText = { queued: "排队中", running: "检测中", completed: "已完成", failed: "失败", critical: "严重风险", review_required: "需人工复核", no_configured_rule_violation: "未发现违规", manual_review: "人工复核", info: "提示", filled: "已填写", unchanged: "未改动", extra: "模板外新增", missing: "章节缺失" };
+const statusText = { queued: "排队中", running: "检测中", completed: "已完成", failed: "失败", critical: "严重风险", review_required: "需人工复核", no_configured_rule_violation: "未发现规则异常", manual_review: "人工复核", info: "提示", filled: "已填写", unchanged: "未改动", extra: "模板外新增", missing: "章节缺失" };
 function cnStatus(s) { return statusText[s] || s || "—"; }
-const ruleLabels = { ADDED_CONTENT: "新增段落", EXTRA_BID_SECTION: "模板外章节", EXTRA_TABLE_ADDED: "新增表格", FIXED_TEXT_CHANGED: "固定文字改动", FORMAT_OR_LAYOUT_CHANGED: "排版格式差异", IMAGE_OR_SEAL_ADDED: "图片/签章增加", IMAGE_OR_SEAL_MISSING: "图片/签章缺失", PARAGRAPH_EXTRA_TEXT: "段落额外文字", SECTION_TITLE_CHANGED: "章节标题改动", SECTION_TITLE_OPTION_CHANGED: "标题选项填写", TABLE_ROW_OR_HEADER_CHANGED: "表格行/表头改动", TABLE_STRUCTURE_CHANGED: "表格结构变化", TEMPLATE_ITEM_REWRITTEN: "模板条目改写", TEMPLATE_SECTION_MISSING: "模板章节缺失", TEMPLATE_TABLE_MISSING: "模板表格缺失", TEMPLATE_TEXT_MISSING: "模板文字缺失", TABLE_FIXED_CELL_CHANGED: "表格固定单元格改动", TABLE_FIXED_CELL_CLEARED: "表格固定单元格被清空", SHEET_MISSING: "模板工作表缺失", EXTRA_SHEET: "模板外工作表", SHEET_ORDER_CHANGED: "工作表顺序变化", SHEET_STATE_CHANGED: "工作表可见状态变化", SHEET_PROTECTION_CHANGED: "工作表保护状态变化", MERGED_RANGES_CHANGED: "合并单元格变化", PRINT_AREA_CHANGED: "打印区域变化", PAGE_SETUP_CHANGED: "页面设置变化", FIXED_CELL_CHANGED: "固定单元格内容改动", FIXED_CELL_CLEARED: "固定单元格内容被清空", MIXED_TEXT_FILLED: "混合文本填写", FORMULA_CHANGED: "公式改动", CELL_STYLE_CHANGED: "单元格格式改动", FILLED_CELL_STYLE_CHANGED: "填写单元格格式变化", ROW_HEIGHT_CHANGED: "行高变化", COLUMN_WIDTH_CHANGED: "列宽变化", ORIGINAL_IMAGE_REMOVED: "原有图片/签章缺失", IMAGE_ADDED: "新增图片/签章", EXTRA_CELL_CONTENT: "模板外新增内容", EXTERNAL_LINK_TARGET_CHANGED: "外部链接目标变化", EXTERNAL_LINK_PATH_REWRITTEN: "外部链接路径重写", OOXML_FEATURE_INVENTORY_CHANGED: "工作簿对象数量变化", OOXML_FEATURE_PARTS_REVIEW: "工作簿对象部件变化" };
+const ruleLabels = { ADDED_CONTENT: "新增段落", EXTRA_BID_SECTION: "模板外章节", EXTRA_TABLE_ADDED: "新增表格", FIXED_TEXT_CHANGED: "固定文字改动", FORMAT_OR_LAYOUT_CHANGED: "排版格式差异", IMAGE_OR_SEAL_ADDED: "图片/签章增加", IMAGE_OR_SEAL_MISSING: "图片/签章缺失", PARAGRAPH_EXTRA_TEXT: "段落额外文字", SECTION_TITLE_CHANGED: "章节标题改动", SECTION_TITLE_OPTION_CHANGED: "标题选项填写", TABLE_ROW_OR_HEADER_CHANGED: "表格行/表头改动", TABLE_STRUCTURE_CHANGED: "表格结构变化", TEMPLATE_ITEM_REWRITTEN: "模板条目改写", TEMPLATE_SECTION_MISSING: "模板章节缺失", TEMPLATE_TABLE_MISSING: "模板表格缺失", TEMPLATE_TEXT_MISSING: "模板文字缺失", TABLE_LABEL_FILLED: "表格标签后填写", TABLE_FIXED_CELL_CHANGED: "表格固定单元格改动", TABLE_FIXED_CELL_CLEARED: "表格固定单元格被清空", SHEET_MISSING: "模板工作表缺失", EXTRA_SHEET: "模板外工作表", SHEET_ORDER_CHANGED: "工作表顺序变化", SHEET_STATE_CHANGED: "工作表可见状态变化", SHEET_PROTECTION_CHANGED: "工作表保护状态变化", MERGED_RANGES_CHANGED: "合并单元格变化", PRINT_AREA_CHANGED: "打印区域变化", PAGE_SETUP_CHANGED: "页面设置变化", FIXED_CELL_CHANGED: "固定单元格内容改动", FIXED_CELL_CLEARED: "固定单元格内容被清空", MIXED_TEXT_FILLED: "混合文本填写", FORMULA_CHANGED: "公式改动", CELL_STYLE_CHANGED: "单元格格式改动", FILLED_CELL_STYLE_CHANGED: "填写单元格格式变化", ROW_VISIBILITY_CHANGED: "行隐藏状态变化", COLUMN_VISIBILITY_CHANGED: "列隐藏状态变化", ROW_HEIGHT_CHANGED: "行高变化", COLUMN_WIDTH_CHANGED: "列宽变化", ORIGINAL_IMAGE_REMOVED: "原有图片/签章缺失", IMAGE_ADDED: "新增图片/签章", EXTRA_CELL_CONTENT: "模板外新增内容", EXTERNAL_LINK_TARGET_CHANGED: "外部链接目标变化", EXTERNAL_LINK_PATH_REWRITTEN: "外部链接路径重写", OOXML_FEATURE_INVENTORY_CHANGED: "工作簿对象数量变化", OOXML_FEATURE_PARTS_REVIEW: "工作簿对象部件变化" };
 function ruleText(id) { return ruleLabels[id] || "规则核对"; }
-function pickFile(which, event) {
+function pickFile(which, event, append = false) {
     const target = event.target;
-    if (target.files?.[0])
-        setSmartFile(which, target.files[0]);
+    if (target.files?.length)
+        setFiles(which, Array.from(target.files), append);
     target.value = "";
 }
 function dropFile(which, event) {
     smartDrag.value = "";
-    const file = event.dataTransfer?.files?.[0];
-    if (file)
-        setSmartFile(which, file);
+    if (event.dataTransfer?.files.length)
+        setFiles(which, Array.from(event.dataTransfer.files));
 }
-function setSmartFile(which, file) {
-    if (smartBusy.value)
-        return;
-    if (file && file.size > 300 * 1024 * 1024) {
-        smartError.value = "单个文件不能超过 300 MB";
-        return;
-    }
-    const lower = file?.name.toLowerCase() || "";
-    if (file && !lower.endsWith(".docx") && !lower.endsWith(".xlsx")) {
-        smartError.value = "请选择 DOCX 或 XLSX 格式的文件";
-        return;
-    }
+function clearReport() {
     smartResult.value = null;
     smartJobId.value = "";
-    if (which === "tender")
-        smartTender.value = file;
-    else
-        smartBid.value = file;
     smartError.value = "";
+}
+function setFiles(which, files, append = false) {
+    if (smartBusy.value)
+        return;
+    const next = append ? [...smartBids.value, ...files] : files;
+    let error = "";
+    if (next.some(f => !f.size || f.size > 300 * 1024 * 1024))
+        error = "文件不能为空，单个文件不能超过 300 MB";
+    else if (next.some(f => !/[.](docx|xlsx)$/i.test(f.name) || f.name.startsWith("~$")))
+        error = "请选择 DOCX 或 XLSX 正式文件，排除 Office 临时文件";
+    else if (which === "tender" && next.length > 1)
+        error = "请选择一份招标模板";
+    else if (next.length > 1 && next.some(f => fileKind(f) !== "docx"))
+        error = "分册检测仅支持多份 DOCX，Excel 请上传一份工作簿";
+    else if (new Set(next.map(f => f.name)).size !== next.length)
+        error = "分册文件名重复，请检查所选文件";
+    if (error) {
+        smartError.value = error;
+        return;
+    }
+    clearReport();
+    if (which === "tender")
+        smartTender.value = next[0];
+    else
+        smartBids.value = next;
+}
+function removeVolume(index) {
+    if (smartBusy.value)
+        return;
+    smartBids.value.splice(index, 1);
+    clearReport();
 }
 async function startSmartDetect() {
     if (!smartReady.value || smartBusy.value)
         return;
-    if (fileKind(smartTender.value) !== fileKind(smartBid.value)) {
-        smartError.value = "请上传同类型的两个文件：两份 DOCX，或两份 XLSX";
-        return;
-    }
     smartBusy.value = true;
     smartError.value = "";
     smartResult.value = null;
@@ -94,7 +107,8 @@ async function startSmartDetect() {
     try {
         const fd = new FormData();
         fd.append("tender_file", smartTender.value);
-        fd.append("bid_file", smartBid.value);
+        for (const file of smartBids.value)
+            fd.append("bid_file", file);
         const endpoint = fileKind(smartTender.value) === "xlsx" ? "/smart/excel-detect" : "/smart/word-detect";
         const { data } = await api.post(endpoint, fd, { timeout: 600000 });
         smartResult.value = data.result;
@@ -118,7 +132,7 @@ async function startSmartDetect() {
         smartBusy.value = false;
     }
 }
-function resetSmart() { smartTender.value = null; smartBid.value = null; smartResult.value = null; smartJobId.value = ""; smartError.value = ""; activeAlignedId.value = ""; activeView.value = "home"; }
+function resetSmart() { smartTender.value = null; smartBids.value = []; smartResult.value = null; smartJobId.value = ""; smartError.value = ""; activeAlignedId.value = ""; activeView.value = "home"; }
 const smartSummary = computed(() => smartResult.value?.summary || {});
 const filteredSections = computed(() => {
     if (!smartResult.value)
@@ -364,6 +378,7 @@ if (__VLS_ctx.activeView === 'home') {
                     __VLS_ctx.pickFile(item.key, $event);
                 } },
             type: "file",
+            multiple: (item.key === 'bid'),
             accept: ".docx,.xlsx",
             'aria-label': ('选择' + item.title),
             disabled: (__VLS_ctx.smartBusy),
@@ -418,9 +433,9 @@ if (__VLS_ctx.activeView === 'home') {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({
             title: (item.file?.name),
         });
-        (item.file?.name || item.hint);
+        (i && __VLS_ctx.smartBids.length > 1 ? "已选 " + __VLS_ctx.smartBids.length + " 份分册" : item.file?.name || item.hint);
         __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
-        (item.file ? __VLS_ctx.fileKind(item.file).toUpperCase() + " · " + __VLS_ctx.fileSize(item.file.size) : "将文件拖到此处，或点击选择");
+        (item.file ? __VLS_ctx.fileKind(item.file).toUpperCase() + " · " + __VLS_ctx.fileSize(i ? __VLS_ctx.smartBids.reduce((n, f) => n + f.size, 0) : item.file.size) : "将文件拖到此处，或点击选择");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
             ...{ class: "drop-action" },
         });
@@ -431,28 +446,90 @@ if (__VLS_ctx.activeView === 'home') {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
             d: "M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6",
         });
-        (item.file ? "更换文件" : "选择文件");
+        (item.file ? (i && __VLS_ctx.smartBids.length > 1 ? "重新选择" : "更换文件") : "选择文件");
     }
-    if (__VLS_ctx.smartError) {
+    if (__VLS_ctx.smartBid && __VLS_ctx.fileKind(__VLS_ctx.smartBid) === 'docx') {
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.section, __VLS_intrinsicElements.section)({
+            ...{ class: "volumes" },
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
+        (__VLS_ctx.smartBids.length);
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.label, __VLS_intrinsicElements.label)({
+            ...{ class: "append-volume" },
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.input)({
+            ...{ onChange: (...[$event]) => {
+                    if (!(__VLS_ctx.activeView === 'home'))
+                        return;
+                    if (!(__VLS_ctx.smartBid && __VLS_ctx.fileKind(__VLS_ctx.smartBid) === 'docx'))
+                        return;
+                    __VLS_ctx.pickFile('bid', $event, true);
+                } },
+            type: "file",
+            accept: ".docx",
+            multiple: true,
+            disabled: (__VLS_ctx.smartBusy),
+        });
+        for (const [file, index] of __VLS_getVForSourceType((__VLS_ctx.smartBids))) {
+            __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                key: (file.name),
+            });
+            __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+            (file.name);
+            __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+            (__VLS_ctx.fileSize(file.size));
+            __VLS_asFunctionalElement(__VLS_intrinsicElements.button, __VLS_intrinsicElements.button)({
+                ...{ onClick: (...[$event]) => {
+                        if (!(__VLS_ctx.activeView === 'home'))
+                            return;
+                        if (!(__VLS_ctx.smartBid && __VLS_ctx.fileKind(__VLS_ctx.smartBid) === 'docx'))
+                            return;
+                        __VLS_ctx.removeVolume(index);
+                    } },
+                type: "button",
+                disabled: (__VLS_ctx.smartBusy),
+                'aria-label': ('移除' + file.name),
+            });
+        }
+    }
+    if (__VLS_ctx.smartTender && __VLS_ctx.smartBid && !__VLS_ctx.smartReady) {
         const __VLS_0 = {}.ElAlert;
         /** @type {[typeof __VLS_components.ElAlert, typeof __VLS_components.elAlert, ]} */ ;
         // @ts-ignore
         const __VLS_1 = __VLS_asFunctionalComponent(__VLS_0, new __VLS_0({
+            title: "招标模板和投标文件格式不一致，请统一使用 DOCX 或 XLSX",
+            type: "warning",
+            showIcon: true,
+            closable: (false),
+        }));
+        const __VLS_2 = __VLS_1({
+            title: "招标模板和投标文件格式不一致，请统一使用 DOCX 或 XLSX",
+            type: "warning",
+            showIcon: true,
+            closable: (false),
+        }, ...__VLS_functionalComponentArgsRest(__VLS_1));
+    }
+    if (__VLS_ctx.smartError) {
+        const __VLS_4 = {}.ElAlert;
+        /** @type {[typeof __VLS_components.ElAlert, typeof __VLS_components.elAlert, ]} */ ;
+        // @ts-ignore
+        const __VLS_5 = __VLS_asFunctionalComponent(__VLS_4, new __VLS_4({
             ...{ 'onClose': {} },
             title: (__VLS_ctx.smartError),
             type: "error",
             showIcon: true,
         }));
-        const __VLS_2 = __VLS_1({
+        const __VLS_6 = __VLS_5({
             ...{ 'onClose': {} },
             title: (__VLS_ctx.smartError),
             type: "error",
             showIcon: true,
-        }, ...__VLS_functionalComponentArgsRest(__VLS_1));
-        let __VLS_4;
-        let __VLS_5;
-        let __VLS_6;
-        const __VLS_7 = {
+        }, ...__VLS_functionalComponentArgsRest(__VLS_5));
+        let __VLS_8;
+        let __VLS_9;
+        let __VLS_10;
+        const __VLS_11 = {
             onClose: (...[$event]) => {
                 if (!(__VLS_ctx.activeView === 'home'))
                     return;
@@ -461,7 +538,7 @@ if (__VLS_ctx.activeView === 'home') {
                 __VLS_ctx.smartError = '';
             }
         };
-        var __VLS_3;
+        var __VLS_7;
     }
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
         ...{ class: "smart-actions" },
@@ -473,50 +550,50 @@ if (__VLS_ctx.activeView === 'home') {
         ...{ class: "smart-buttons" },
     });
     if (__VLS_ctx.smartTender || __VLS_ctx.smartBid) {
-        const __VLS_8 = {}.ElButton;
+        const __VLS_12 = {}.ElButton;
         /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
         // @ts-ignore
-        const __VLS_9 = __VLS_asFunctionalComponent(__VLS_8, new __VLS_8({
+        const __VLS_13 = __VLS_asFunctionalComponent(__VLS_12, new __VLS_12({
             ...{ 'onClick': {} },
             disabled: (__VLS_ctx.smartBusy),
         }));
-        const __VLS_10 = __VLS_9({
+        const __VLS_14 = __VLS_13({
             ...{ 'onClick': {} },
             disabled: (__VLS_ctx.smartBusy),
-        }, ...__VLS_functionalComponentArgsRest(__VLS_9));
-        let __VLS_12;
-        let __VLS_13;
-        let __VLS_14;
-        const __VLS_15 = {
+        }, ...__VLS_functionalComponentArgsRest(__VLS_13));
+        let __VLS_16;
+        let __VLS_17;
+        let __VLS_18;
+        const __VLS_19 = {
             onClick: (__VLS_ctx.resetSmart)
         };
-        __VLS_11.slots.default;
-        var __VLS_11;
+        __VLS_15.slots.default;
+        var __VLS_15;
     }
-    const __VLS_16 = {}.ElButton;
+    const __VLS_20 = {}.ElButton;
     /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
     // @ts-ignore
-    const __VLS_17 = __VLS_asFunctionalComponent(__VLS_16, new __VLS_16({
+    const __VLS_21 = __VLS_asFunctionalComponent(__VLS_20, new __VLS_20({
         ...{ 'onClick': {} },
         type: "primary",
         size: "large",
         loading: (__VLS_ctx.smartBusy),
         disabled: (!__VLS_ctx.smartReady),
     }));
-    const __VLS_18 = __VLS_17({
+    const __VLS_22 = __VLS_21({
         ...{ 'onClick': {} },
         type: "primary",
         size: "large",
         loading: (__VLS_ctx.smartBusy),
         disabled: (!__VLS_ctx.smartReady),
-    }, ...__VLS_functionalComponentArgsRest(__VLS_17));
-    let __VLS_20;
-    let __VLS_21;
-    let __VLS_22;
-    const __VLS_23 = {
+    }, ...__VLS_functionalComponentArgsRest(__VLS_21));
+    let __VLS_24;
+    let __VLS_25;
+    let __VLS_26;
+    const __VLS_27 = {
         onClick: (__VLS_ctx.startSmartDetect)
     };
-    __VLS_19.slots.default;
+    __VLS_23.slots.default;
     (__VLS_ctx.smartBusy ? "正在比对…" : "开始检测");
     if (!__VLS_ctx.smartBusy) {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
@@ -527,7 +604,7 @@ if (__VLS_ctx.activeView === 'home') {
             d: "M3 12h17m-7-7 7 7-7 7",
         });
     }
-    var __VLS_19;
+    var __VLS_23;
     if (__VLS_ctx.smartBusy) {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "smart-loading" },
@@ -607,20 +684,26 @@ else if (__VLS_ctx.activeView === 'compare') {
             __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
             (String(sec.index).padStart(2, "0"));
             (sec.title);
-            const __VLS_24 = {}.ElTag;
+            if (__VLS_ctx.multiResult && sec.source_file) {
+                __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({
+                    ...{ class: "source-file" },
+                });
+                (sec.source_file);
+            }
+            const __VLS_28 = {}.ElTag;
             /** @type {[typeof __VLS_components.ElTag, typeof __VLS_components.elTag, typeof __VLS_components.ElTag, typeof __VLS_components.elTag, ]} */ ;
             // @ts-ignore
-            const __VLS_25 = __VLS_asFunctionalComponent(__VLS_24, new __VLS_24({
+            const __VLS_29 = __VLS_asFunctionalComponent(__VLS_28, new __VLS_28({
                 size: "small",
                 type: (__VLS_ctx.secStatusType[sec.status]),
             }));
-            const __VLS_26 = __VLS_25({
+            const __VLS_30 = __VLS_29({
                 size: "small",
                 type: (__VLS_ctx.secStatusType[sec.status]),
-            }, ...__VLS_functionalComponentArgsRest(__VLS_25));
-            __VLS_27.slots.default;
+            }, ...__VLS_functionalComponentArgsRest(__VLS_29));
+            __VLS_31.slots.default;
             (sec.status_label);
-            var __VLS_27;
+            var __VLS_31;
             for (const [r, ri] of __VLS_getVForSourceType((sec.rows))) {
                 (sec.id + '-' + ri);
                 if (r.type === 'pair') {
@@ -710,7 +793,7 @@ else if (__VLS_ctx.activeView === 'compare') {
                                 key: ('t-' + c.coord),
                                 ...{ class: "xcell" },
                                 ...{ class: ('x-' + c.kind) },
-                                ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                ...{ style: (__VLS_ctx.cellStyle(c)) },
                                 title: (c.coord),
                             });
                             (c.value);
@@ -739,7 +822,7 @@ else if (__VLS_ctx.activeView === 'compare') {
                                 key: ('b-' + c.coord),
                                 ...{ class: "xcell" },
                                 ...{ class: ('x-' + c.kind) },
-                                ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                ...{ style: (__VLS_ctx.cellStyle(c)) },
                                 title: (c.coord),
                             });
                             (c.value);
@@ -1036,21 +1119,21 @@ else if (__VLS_ctx.activeView === 'compare') {
             ...{ class: "empty-view" },
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
-        const __VLS_28 = {}.ElButton;
+        const __VLS_32 = {}.ElButton;
         /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
         // @ts-ignore
-        const __VLS_29 = __VLS_asFunctionalComponent(__VLS_28, new __VLS_28({
+        const __VLS_33 = __VLS_asFunctionalComponent(__VLS_32, new __VLS_32({
             ...{ 'onClick': {} },
             type: "primary",
         }));
-        const __VLS_30 = __VLS_29({
+        const __VLS_34 = __VLS_33({
             ...{ 'onClick': {} },
             type: "primary",
-        }, ...__VLS_functionalComponentArgsRest(__VLS_29));
-        let __VLS_32;
-        let __VLS_33;
-        let __VLS_34;
-        const __VLS_35 = {
+        }, ...__VLS_functionalComponentArgsRest(__VLS_33));
+        let __VLS_36;
+        let __VLS_37;
+        let __VLS_38;
+        const __VLS_39 = {
             onClick: (...[$event]) => {
                 if (!!(__VLS_ctx.activeView === 'home'))
                     return;
@@ -1061,8 +1144,8 @@ else if (__VLS_ctx.activeView === 'compare') {
                 __VLS_ctx.goView('home');
             }
         };
-        __VLS_31.slots.default;
-        var __VLS_31;
+        __VLS_35.slots.default;
+        var __VLS_35;
     }
 }
 else if (__VLS_ctx.activeView === 'risks') {
@@ -1081,37 +1164,37 @@ else if (__VLS_ctx.activeView === 'risks') {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "smart-buttons" },
         });
-        const __VLS_36 = {}.ElTag;
+        const __VLS_40 = {}.ElTag;
         /** @type {[typeof __VLS_components.ElTag, typeof __VLS_components.elTag, typeof __VLS_components.ElTag, typeof __VLS_components.elTag, ]} */ ;
         // @ts-ignore
-        const __VLS_37 = __VLS_asFunctionalComponent(__VLS_36, new __VLS_36({
-            type: (__VLS_ctx.statusMeta[__VLS_ctx.smartResult.status]?.type),
-            size: "large",
-            effect: "dark",
-        }));
-        const __VLS_38 = __VLS_37({
-            type: (__VLS_ctx.statusMeta[__VLS_ctx.smartResult.status]?.type),
-            size: "large",
-            effect: "dark",
-        }, ...__VLS_functionalComponentArgsRest(__VLS_37));
-        __VLS_39.slots.default;
-        (__VLS_ctx.statusMeta[__VLS_ctx.smartResult.status]?.label || __VLS_ctx.cnStatus(__VLS_ctx.smartResult.status));
-        var __VLS_39;
-        const __VLS_40 = {}.ElButton;
-        /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
-        // @ts-ignore
         const __VLS_41 = __VLS_asFunctionalComponent(__VLS_40, new __VLS_40({
-            ...{ 'onClick': {} },
-            plain: true,
+            type: (__VLS_ctx.statusMeta[__VLS_ctx.smartResult.status]?.type),
+            size: "large",
+            effect: "dark",
         }));
         const __VLS_42 = __VLS_41({
+            type: (__VLS_ctx.statusMeta[__VLS_ctx.smartResult.status]?.type),
+            size: "large",
+            effect: "dark",
+        }, ...__VLS_functionalComponentArgsRest(__VLS_41));
+        __VLS_43.slots.default;
+        (__VLS_ctx.statusMeta[__VLS_ctx.smartResult.status]?.label || __VLS_ctx.cnStatus(__VLS_ctx.smartResult.status));
+        var __VLS_43;
+        const __VLS_44 = {}.ElButton;
+        /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
+        // @ts-ignore
+        const __VLS_45 = __VLS_asFunctionalComponent(__VLS_44, new __VLS_44({
             ...{ 'onClick': {} },
             plain: true,
-        }, ...__VLS_functionalComponentArgsRest(__VLS_41));
-        let __VLS_44;
-        let __VLS_45;
-        let __VLS_46;
-        const __VLS_47 = {
+        }));
+        const __VLS_46 = __VLS_45({
+            ...{ 'onClick': {} },
+            plain: true,
+        }, ...__VLS_functionalComponentArgsRest(__VLS_45));
+        let __VLS_48;
+        let __VLS_49;
+        let __VLS_50;
+        const __VLS_51 = {
             onClick: (...[$event]) => {
                 if (!!(__VLS_ctx.activeView === 'home'))
                     return;
@@ -1124,30 +1207,30 @@ else if (__VLS_ctx.activeView === 'risks') {
                 __VLS_ctx.goView('compare');
             }
         };
-        __VLS_43.slots.default;
+        __VLS_47.slots.default;
         (__VLS_ctx.isExcel ? "工作表" : "章节");
-        var __VLS_43;
-        const __VLS_48 = {}.ElButton;
+        var __VLS_47;
+        const __VLS_52 = {}.ElButton;
         /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
         // @ts-ignore
-        const __VLS_49 = __VLS_asFunctionalComponent(__VLS_48, new __VLS_48({
+        const __VLS_53 = __VLS_asFunctionalComponent(__VLS_52, new __VLS_52({
             ...{ 'onClick': {} },
             type: "primary",
             plain: true,
         }));
-        const __VLS_50 = __VLS_49({
+        const __VLS_54 = __VLS_53({
             ...{ 'onClick': {} },
             type: "primary",
             plain: true,
-        }, ...__VLS_functionalComponentArgsRest(__VLS_49));
-        let __VLS_52;
-        let __VLS_53;
-        let __VLS_54;
-        const __VLS_55 = {
+        }, ...__VLS_functionalComponentArgsRest(__VLS_53));
+        let __VLS_56;
+        let __VLS_57;
+        let __VLS_58;
+        const __VLS_59 = {
             onClick: (__VLS_ctx.openSmartHtml)
         };
-        __VLS_51.slots.default;
-        var __VLS_51;
+        __VLS_55.slots.default;
+        var __VLS_55;
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "smart-cards risk-summary" },
         });
@@ -1193,7 +1276,7 @@ else if (__VLS_ctx.activeView === 'risks') {
         else {
             __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
             (__VLS_ctx.smartResult.format_chapter?.heading);
-            (__VLS_ctx.smartResult.format_chapter?.paragraph_start);
+            ((__VLS_ctx.smartResult.format_chapter?.paragraph_start ?? 0) + 1);
             (__VLS_ctx.smartResult.format_chapter?.section_count);
         }
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
@@ -1254,24 +1337,30 @@ else if (__VLS_ctx.activeView === 'risks') {
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
                 ...{ class: "risk-top" },
             });
-            const __VLS_56 = {}.ElTag;
+            const __VLS_60 = {}.ElTag;
             /** @type {[typeof __VLS_components.ElTag, typeof __VLS_components.elTag, typeof __VLS_components.ElTag, typeof __VLS_components.elTag, ]} */ ;
             // @ts-ignore
-            const __VLS_57 = __VLS_asFunctionalComponent(__VLS_56, new __VLS_56({
+            const __VLS_61 = __VLS_asFunctionalComponent(__VLS_60, new __VLS_60({
                 size: "small",
                 type: (__VLS_ctx.sevType[f.severity]),
             }));
-            const __VLS_58 = __VLS_57({
+            const __VLS_62 = __VLS_61({
                 size: "small",
                 type: (__VLS_ctx.sevType[f.severity]),
-            }, ...__VLS_functionalComponentArgsRest(__VLS_57));
-            __VLS_59.slots.default;
+            }, ...__VLS_functionalComponentArgsRest(__VLS_61));
+            __VLS_63.slots.default;
             (__VLS_ctx.sevLabel[f.severity] || __VLS_ctx.cnStatus(f.severity));
-            var __VLS_59;
+            var __VLS_63;
             __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
             (f.section_title);
             __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
             (f.message);
+            if (__VLS_ctx.multiResult && f.source_file) {
+                __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({
+                    ...{ class: "source-file" },
+                });
+                (f.source_file);
+            }
             __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
             (f.section_index);
             (__VLS_ctx.isExcel ? "张表" : "节");
@@ -1365,6 +1454,10 @@ else if (__VLS_ctx.activeView === 'risks') {
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
             __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
             (sec.title);
+            if (__VLS_ctx.multiResult && sec.source_file) {
+                __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+                (sec.source_file);
+            }
             if (sec.bid_title && sec.bid_title !== sec.template_title) {
                 __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
                 (sec.bid_title);
@@ -1390,20 +1483,20 @@ else if (__VLS_ctx.activeView === 'risks') {
                 (sec.images.template);
                 (sec.images.bid);
             }
-            const __VLS_60 = {}.ElTag;
+            const __VLS_64 = {}.ElTag;
             /** @type {[typeof __VLS_components.ElTag, typeof __VLS_components.elTag, typeof __VLS_components.ElTag, typeof __VLS_components.elTag, ]} */ ;
             // @ts-ignore
-            const __VLS_61 = __VLS_asFunctionalComponent(__VLS_60, new __VLS_60({
+            const __VLS_65 = __VLS_asFunctionalComponent(__VLS_64, new __VLS_64({
                 type: (__VLS_ctx.secStatusType[sec.status]),
                 size: "small",
             }));
-            const __VLS_62 = __VLS_61({
+            const __VLS_66 = __VLS_65({
                 type: (__VLS_ctx.secStatusType[sec.status]),
                 size: "small",
-            }, ...__VLS_functionalComponentArgsRest(__VLS_61));
-            __VLS_63.slots.default;
+            }, ...__VLS_functionalComponentArgsRest(__VLS_65));
+            __VLS_67.slots.default;
             (sec.status_label);
-            var __VLS_63;
+            var __VLS_67;
             __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
                 ...{ class: "chev" },
             });
@@ -1418,20 +1511,20 @@ else if (__VLS_ctx.activeView === 'risks') {
                         ...{ class: "sec-finding" },
                         ...{ class: (f.severity) },
                     });
-                    const __VLS_64 = {}.ElTag;
+                    const __VLS_68 = {}.ElTag;
                     /** @type {[typeof __VLS_components.ElTag, typeof __VLS_components.elTag, typeof __VLS_components.ElTag, typeof __VLS_components.elTag, ]} */ ;
                     // @ts-ignore
-                    const __VLS_65 = __VLS_asFunctionalComponent(__VLS_64, new __VLS_64({
+                    const __VLS_69 = __VLS_asFunctionalComponent(__VLS_68, new __VLS_68({
                         size: "small",
                         type: (__VLS_ctx.sevType[f.severity]),
                     }));
-                    const __VLS_66 = __VLS_65({
+                    const __VLS_70 = __VLS_69({
                         size: "small",
                         type: (__VLS_ctx.sevType[f.severity]),
-                    }, ...__VLS_functionalComponentArgsRest(__VLS_65));
-                    __VLS_67.slots.default;
+                    }, ...__VLS_functionalComponentArgsRest(__VLS_69));
+                    __VLS_71.slots.default;
                     (__VLS_ctx.sevLabel[f.severity] || __VLS_ctx.cnStatus(f.severity));
-                    var __VLS_67;
+                    var __VLS_71;
                     __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
                     (f.message);
                     __VLS_asFunctionalElement(__VLS_intrinsicElements.code, __VLS_intrinsicElements.code)({});
@@ -1515,7 +1608,7 @@ else if (__VLS_ctx.activeView === 'risks') {
                                         key: ('rt-' + c.coord),
                                         ...{ class: "xcell" },
                                         ...{ class: ('x-' + c.kind) },
-                                        ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                        ...{ style: (__VLS_ctx.cellStyle(c)) },
                                         title: (c.coord),
                                     });
                                     (c.value);
@@ -1544,7 +1637,7 @@ else if (__VLS_ctx.activeView === 'risks') {
                                         key: ('rb-' + c.coord),
                                         ...{ class: "xcell" },
                                         ...{ class: ('x-' + c.kind) },
-                                        ...{ style: (c.span > 1 ? { gridColumn: `span ${c.span}` } : undefined) },
+                                        ...{ style: (__VLS_ctx.cellStyle(c)) },
                                         title: (c.coord),
                                     });
                                     (c.value);
@@ -1760,21 +1853,21 @@ else if (__VLS_ctx.activeView === 'risks') {
             ...{ class: "empty-view" },
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
-        const __VLS_68 = {}.ElButton;
+        const __VLS_72 = {}.ElButton;
         /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
         // @ts-ignore
-        const __VLS_69 = __VLS_asFunctionalComponent(__VLS_68, new __VLS_68({
+        const __VLS_73 = __VLS_asFunctionalComponent(__VLS_72, new __VLS_72({
             ...{ 'onClick': {} },
             type: "primary",
         }));
-        const __VLS_70 = __VLS_69({
+        const __VLS_74 = __VLS_73({
             ...{ 'onClick': {} },
             type: "primary",
-        }, ...__VLS_functionalComponentArgsRest(__VLS_69));
-        let __VLS_72;
-        let __VLS_73;
-        let __VLS_74;
-        const __VLS_75 = {
+        }, ...__VLS_functionalComponentArgsRest(__VLS_73));
+        let __VLS_76;
+        let __VLS_77;
+        let __VLS_78;
+        const __VLS_79 = {
             onClick: (...[$event]) => {
                 if (!!(__VLS_ctx.activeView === 'home'))
                     return;
@@ -1787,8 +1880,8 @@ else if (__VLS_ctx.activeView === 'risks') {
                 __VLS_ctx.goView('home');
             }
         };
-        __VLS_71.slots.default;
-        var __VLS_71;
+        __VLS_75.slots.default;
+        var __VLS_75;
     }
 }
 __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElements.footer)({});
@@ -1816,6 +1909,8 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['filled']} */ ;
 /** @type {__VLS_StyleScopedClasses['file-art']} */ ;
 /** @type {__VLS_StyleScopedClasses['drop-action']} */ ;
+/** @type {__VLS_StyleScopedClasses['volumes']} */ ;
+/** @type {__VLS_StyleScopedClasses['append-volume']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-actions']} */ ;
 /** @type {__VLS_StyleScopedClasses['hint']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-buttons']} */ ;
@@ -1837,6 +1932,7 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['aligned-scroll']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-header']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-sec-title']} */ ;
+/** @type {__VLS_StyleScopedClasses['source-file']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-row']} */ ;
 /** @type {__VLS_StyleScopedClasses['aligned-cell']} */ ;
 /** @type {__VLS_StyleScopedClasses['t']} */ ;
@@ -1923,6 +2019,7 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['clean']} */ ;
 /** @type {__VLS_StyleScopedClasses['risk-item']} */ ;
 /** @type {__VLS_StyleScopedClasses['risk-top']} */ ;
+/** @type {__VLS_StyleScopedClasses['source-file']} */ ;
 /** @type {__VLS_StyleScopedClasses['diff-main']} */ ;
 /** @type {__VLS_StyleScopedClasses['filter-bar']} */ ;
 /** @type {__VLS_StyleScopedClasses['active']} */ ;
@@ -2015,7 +2112,9 @@ const __VLS_self = (await import('vue')).defineComponent({
             uploads: uploads,
             fileSize: fileSize,
             smartTender: smartTender,
+            smartBids: smartBids,
             smartBid: smartBid,
+            multiResult: multiResult,
             smartBusy: smartBusy,
             smartError: smartError,
             smartResult: smartResult,
@@ -2039,6 +2138,7 @@ const __VLS_self = (await import('vue')).defineComponent({
             ruleText: ruleText,
             pickFile: pickFile,
             dropFile: dropFile,
+            removeVolume: removeVolume,
             startSmartDetect: startSmartDetect,
             resetSmart: resetSmart,
             smartSummary: smartSummary,
