@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import List
-import json, uuid, shutil, subprocess, sys, threading, time, os, re
+import json, uuid, shutil, subprocess, sys, threading, time, os, re, mimetypes
 
 ROOT=Path(__file__).resolve().parents[2]
 STORAGE=ROOT/"backend"/"storage"
@@ -475,7 +475,8 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:UploadFil
             "created_at":time.time()})
         sys.path.insert(0,str(ROOT))
         from smart_word_compare import analyze_pair, render_html
-        result=await run_in_threadpool(analyze_pair,tender_path,bid_path)
+        asset_dir=folder/"align_assets"
+        result=await run_in_threadpool(analyze_pair,tender_path,bid_path,asset_dir,f"/api/smart/asset/{job_id}")
         (folder/"smart_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
         (folder/"smart_report.html").write_text(render_html(result),encoding="utf-8")
         write_state(job_id,{"job_id":job_id,"status":"completed","progress":100,
@@ -498,6 +499,19 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:UploadFil
         write_state(job_id,{"job_id":job_id,"status":"failed","progress":100,
             "message":"智能比对失败","error":str(e),"finished_at":time.time()})
         raise HTTPException(500,f"智能比对失败：{e}")
+
+
+@app.get("/api/smart/asset/{job_id}/{which}/{filename}")
+def get_smart_asset(job_id:str,which:str,filename:str):
+    validate_smart_job_id(job_id)
+    if which not in ("tender","bid") or not re.fullmatch(r"[A-Za-z0-9_.-]+",filename):
+        raise HTTPException(400,"资源参数无效")
+    base=(JOBS/job_id/"align_assets"/which).resolve()
+    p=(base/filename).resolve()
+    if base not in p.parents or not p.is_file():
+        raise HTTPException(404,"图片资源不存在")
+    media=mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+    return FileResponse(p,media_type=media)
 
 
 @app.get("/api/smart/report/{job_id}")

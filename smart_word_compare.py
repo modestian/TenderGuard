@@ -3,7 +3,8 @@ from docx import Document
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.oxml.ns import qn
-import re, difflib, html, time, mimetypes
+import re, difflib, html, time, mimetypes, base64
+from io import BytesIO
 
 CN_DIGITS = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
 TITLE_RE = re.compile(r'^([一二三四五六七八九十]+)、\s*(.+)$')
@@ -61,9 +62,17 @@ def is_fillable_paren(content):
         return True
     if c in ('如有', '如无', '不涉及', '无'):
         return True
-    if re.fullmatch(r'[年月日\d\.\-/至到]+', c):
+    if '¥' in c or '￥' in c:
+        return True
+    if re.fullmatch(r'[年月日\d\.\-/至到]+', c) and re.search(r'[年月日]', c):
         return True
     if c in ('大写', '小写'):
+        return False
+    if re.fullmatch(r'[0-9０-９]+[\.、]?', c):
+        return False
+    if re.fullmatch(r'[一二三四五六七八九十百]+', c):
+        return False
+    if re.fullmatch(r'[A-Za-z][\.、]?', c):
         return False
     fixed_hints = ('盖章', '公章', '签字', '签名', '以下称', '详见', '参见', '按', '规定', '要求',
                    '包括', '同时', '如提供', '如为', '为准', '复印件', '扫描件', '加盖', '盖人名章', '签章')
@@ -77,7 +86,7 @@ def is_fillable_paren(content):
                 '户名', '开户行', '账号', '联系人', '联系方式', '所投', '承诺', '偏离', '页码')
     if any(k in c for k in keywords):
         return True
-    return len(c) <= 6
+    return False
 
 
 def fixed_segments(text):
@@ -117,6 +126,152 @@ def segments_match(segs, bid_norm):
             return False
         cursor = pos + len(seg)
     return True
+
+
+PLACEHOLDER_TOKEN_RE = re.compile(r'【[^】]{0,160}】|[（(][^（）()]{0,60}[）)]')
+DISPLAY_SPLIT_RE = re.compile(r'([\s\u3000_＿]+|…{2,}|\.{3,})')
+
+
+def paragraph_tokens(text):
+    s = strip_tags(text or '').replace('\xa0', ' ')
+    tokens = []
+    last = 0
+    for m in PLACEHOLDER_TOKEN_RE.finditer(s):
+        token = m.group(0)
+        if token.startswith('【'):
+            is_ph = True
+        else:
+            inner = PAREN_RE.match(token).group(1)
+            is_ph = is_fillable_paren(inner)
+        if not is_ph:
+            continue
+        if m.start() > last:
+            chunk = s[last:m.start()]
+            if chunk:
+                tokens.append({'kind': 'fixed', 'text': chunk})
+        tokens.append({'kind': 'fill', 'text': token})
+        last = m.end()
+    if last < len(s):
+        chunk = s[last:]
+        if chunk:
+            tokens.append({'kind': 'fixed', 'text': chunk})
+    return tokens
+
+
+def segments_from_tokens(tokens):
+    segs = []
+    for tok in tokens:
+        if tok['kind'] != 'fixed':
+            continue
+        for sub in BLANK_RE.split(tok['text']):
+            n = normalize(sub)
+            if n:
+                segs.append(n)
+    return segs
+
+
+def normalize_with_positions(text):
+    raw = strip_tags(text or '').replace('\xa0', ' ').replace('\u200b', '')
+    chars = []
+    ends = []
+    for i, ch in enumerate(raw):
+        if ch.isspace() or ch in '\ufeff':
+            continue
+        chars.append(ch)
+        ends.append(i + 1)
+    return ''.join(chars), ends, raw
+
+
+def _split_fixed_display(text, b_norm):
+    parts = []
+    for piece in DISPLAY_SPLIT_RE.split(text or ''):
+        if not piece:
+            continue
+        n = normalize(piece)
+        if not n:
+            parts.append({'kind': 'fixed', 'text': piece})
+        elif n in b_norm:
+            parts.append({'kind': 'fixed', 'text': piece})
+        else:
+            parts.append({'kind': 'bad', 'text': piece})
+    return parts
+
+
+def analyze_paragraph_match(t_text, b_text):
+    tokens = paragraph_tokens(t_text)
+    segs = segments_from_tokens(tokens)
+    b_norm, b_ends, b_raw = normalize_with_positions(b_text)
+    if not b_norm:
+        return None
+    matches = []
+    cursor = 0
+    for seg in segs:
+        pos = b_norm.find(seg, cursor)
+        if pos < 0:
+            return None
+        orig_start = 0 if pos == 0 else b_ends[pos - 1]
+        orig_end = b_ends[pos + len(seg) - 1]
+        matches.append((seg, orig_start, orig_end))
+        cursor = pos + len(seg)
+    t_parts = []
+    for tok in tokens:
+        if tok['kind'] == 'fill':
+            t_parts.append({'kind': 'fill', 'text': clean_text(tok['text'])})
+        else:
+            for piece in DISPLAY_SPLIT_RE.split(tok['text']):
+                if not piece:
+                    continue
+                n = normalize(piece)
+                if not n:
+                    if piece.strip():
+                        t_parts.append({'kind': 'fill', 'text': piece.strip()})
+                    continue
+                t_parts.append({'kind': 'fixed', 'text': piece})
+    if not segs:
+        return {
+            'status': 'same' if normalize(t_text) == normalize(b_text) else 'filled',
+            't_parts': t_parts,
+            'b_parts': [{'kind': 'fill', 'text': clean_text(b_text)}],
+            'has_extra': False,
+        }
+    b_parts = []
+    prev_end = 0
+    for idx, (seg, orig_start, orig_end) in enumerate(matches):
+        gap = b_raw[prev_end:orig_start]
+        gap_text = gap.strip()
+        if gap_text:
+            b_parts.append({'kind': 'fill', 'text': gap_text})
+        b_parts.append({'kind': 'fixed', 'text': b_raw[orig_start:orig_end]})
+        prev_end = orig_end
+    tail = b_raw[prev_end:].strip()
+    t_clean = clean_text(t_text)
+    trailing_editable = bool(tokens) and (tokens[-1]['kind'] == 'fill' or t_clean.endswith(('：', ':')))
+    has_extra = False
+    if tail:
+        if trailing_editable:
+            b_parts.append({'kind': 'fill', 'text': tail})
+        else:
+            b_parts.append({'kind': 'extra', 'text': tail})
+            has_extra = True
+    if any(p['kind'] == 'extra' for p in b_parts):
+        has_extra = True
+    return {
+        'status': 'same' if normalize(t_text) == normalize(b_text) else 'filled',
+        't_parts': t_parts,
+        'b_parts': b_parts,
+        'has_extra': has_extra,
+    }
+
+
+def build_changed_parts(t_text, b_text):
+    b_norm = normalize(b_text)
+    t_parts = []
+    for tok in paragraph_tokens(t_text):
+        if tok['kind'] == 'fill':
+            t_parts.append({'kind': 'fill', 'text': clean_text(tok['text'])})
+        else:
+            t_parts.extend(_split_fixed_display(tok['text'], b_norm))
+    return t_parts, [{'kind': 'bad', 'text': clean_text(b_text)}]
 
 
 def is_guidance(text):
@@ -169,7 +324,70 @@ def paragraph_signature(p, normal_style):
     return sig
 
 
-def extract_blocks(doc):
+def _element_image_rids(element):
+    rids = []
+    try:
+        for blip in element.findall('.//' + qn('a:blip')):
+            rid = blip.get(qn('r:embed'))
+            if rid and rid not in rids:
+                rids.append(rid)
+    except Exception:
+        pass
+    try:
+        for im in element.findall('.//' + qn('v:imagedata')):
+            rid = im.get(qn('r:id'))
+            if rid and rid not in rids:
+                rids.append(rid)
+    except Exception:
+        pass
+    return rids
+
+
+def _image_url_for_rid(doc, rid, ctx):
+    if not ctx:
+        return None
+    cache = ctx['cache']
+    if rid in cache:
+        return cache[rid]
+    part = doc.part.related_parts.get(rid)
+    if part is None:
+        return None
+    blob = part.blob
+    data = blob
+    ext = (Path(str(getattr(part, 'partname', ''))).suffix.lstrip('.') or 'png').lower()
+    mime = getattr(part, 'content_type', '') or f'image/{ext}'
+    try:
+        from PIL import Image
+        im = Image.open(BytesIO(blob))
+        im.load()
+        if im.mode in ('RGBA', 'LA', 'P'):
+            rgba = im.convert('RGBA')
+            bg = Image.new('RGB', rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[-1])
+            im = bg
+        else:
+            im = im.convert('RGB')
+        im.thumbnail((720, 720))
+        out = BytesIO()
+        im.save(out, format='JPEG', quality=78)
+        data = out.getvalue()
+        ext = 'jpg'
+        mime = 'image/jpeg'
+    except Exception:
+        pass
+    if ctx.get('dir') is not None:
+        target_dir = Path(ctx['dir'])
+        target_dir.mkdir(parents=True, exist_ok=True)
+        name = f'img_{len(cache) + 1:03d}.{ext}'
+        (target_dir / name).write_bytes(data)
+        url = f'{ctx["prefix"]}/{name}'
+    else:
+        url = f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
+    cache[rid] = url
+    return url
+
+
+def extract_blocks(doc, image_ctx=None):
     normal_style = doc.styles['Normal'] if 'Normal' in [s.name for s in doc.styles] else None
     blocks = []
     body = doc.element.body
@@ -177,19 +395,33 @@ def extract_blocks(doc):
         if child.tag == qn('w:p'):
             p = Paragraph(child, doc)
             text = clean_text(p.text)
-            image_count = len(child.findall('.//' + qn('w:drawing'))) + len(child.findall('.//' + qn('w:pict')))
+            rids = _element_image_rids(child)
+            image_urls = []
+            if image_ctx is not None:
+                for rid in rids:
+                    url = _image_url_for_rid(doc, rid, image_ctx)
+                    if url:
+                        image_urls.append(url)
             blocks.append({
                 'kind': 'paragraph',
                 'style': p.style.name if p.style else '',
                 'text': text,
                 'norm': normalize(text),
-                'images': image_count,
+                'images': len(rids),
+                'image_urls': image_urls,
                 'fmt': paragraph_signature(p, normal_style),
             })
         elif child.tag == qn('w:tbl'):
             t = Table(child, doc)
             rows = [[clean_text(c.text) for c in r.cells] for r in t.rows]
-            image_count = len(list(child.iter(qn('w:drawing')))) + len(list(child.iter(qn('w:pict'))))
+            rids = _element_image_rids(child)
+            image_count = len(rids)
+            image_urls = []
+            if image_ctx is not None:
+                for rid in rids:
+                    url = _image_url_for_rid(doc, rid, image_ctx)
+                    if url:
+                        image_urls.append(url)
             ncols = max((len(r) for r in rows), default=0)
             blocks.append({
                 'kind': 'table',
@@ -197,6 +429,7 @@ def extract_blocks(doc):
                 'nr': len(rows),
                 'nc': ncols,
                 'images': image_count,
+                'image_urls': image_urls,
                 'text': '',
                 'norm': '',
                 'fmt': {},
@@ -388,6 +621,9 @@ def collect_content(blocks, sec, skip_guidance=True):
                 items.append(b)
             continue
         text = b.get('text', '')
+        if not text.strip() and (b.get('images') or 0) > 0:
+            items.append(b)
+            continue
         if skip_guidance and is_guidance(text):
             in_guidance = True
             continue
@@ -520,6 +756,26 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
     added_paragraphs = 0
     added_tables = 0
     missing_tables = 0
+
+    def add_bid_extra(bb):
+        nonlocal added_paragraphs, added_tables
+        if bb['kind'] == 'table':
+            added_tables += 1
+            add_row(rows, 'table_added', b=bb.get('rows', []), nb=bb.get('nr', 0), mb=bb.get('nc', 0), status='added')
+        elif (bb.get('images') or 0) > 0 and not bb.get('text', '').strip():
+            add_row(rows, 'image_added', b_images=bb.get('image_urls', []), status='added')
+        else:
+            added_paragraphs += 1
+            add_row(rows, 'added', b=bb.get('text', ''), status='added')
+
+    def image_kwargs(tb, bb):
+        kw = {}
+        if (tb.get('images') or 0) > 0 and tb.get('image_urls'):
+            kw['t_images'] = tb['image_urls']
+        if (bb.get('images') or 0) > 0 and bb.get('image_urls'):
+            kw['b_images'] = bb['image_urls']
+        return kw
+
     for ti, tb in enumerate(t_items):
         if tb['kind'] == 'table':
             best_k = None
@@ -540,12 +796,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 add_row(rows, 'table_missing', t=tb.get('rows', []), md=tb.get('nr', 0), nd=tb.get('nc', 0), status='missing')
                 continue
             for k in range(j, best_k):
-                if b_items[k]['kind'] == 'table':
-                    added_tables += 1
-                    add_row(rows, 'table_added', b=b_items[k].get('rows', []), nb=b_items[k].get('nr', 0), mb=b_items[k].get('nc', 0), status='added')
-                else:
-                    added_paragraphs += 1
-                    add_row(rows, 'added', b=b_items[k].get('text', ''), status='added')
+                add_bid_extra(b_items[k])
             bb = b_items[best_k]
             t_findings, t_fills = compare_table_rows(tb, bb)
             findings.extend(t_findings)
@@ -565,34 +816,63 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             j = best_k + 1
             continue
 
-        # Paragraph
+        # Image-only template paragraph
         t_text = tb.get('text', '')
         t_norm = tb.get('norm', '')
+        if not t_text.strip() and (tb.get('images') or 0) > 0:
+            matched_k = None
+            for k in range(j, len(b_items)):
+                bb = b_items[k]
+                if bb['kind'] != 'paragraph':
+                    continue
+                if not bb.get('text', '').strip() and (bb.get('images') or 0) > 0:
+                    matched_k = k
+                    break
+            if matched_k is not None:
+                for k in range(j, matched_k):
+                    add_bid_extra(b_items[k])
+                bb = b_items[matched_k]
+                t_imgs = tb.get('image_urls', [])
+                b_imgs = bb.get('image_urls', [])
+                same = (tb.get('images') or 0) == (bb.get('images') or 0)
+                add_row(rows, 'image_pair', t_images=t_imgs, b_images=b_imgs,
+                        status='same' if same else 'filled', note='' if same else '图片数量不同')
+                j = matched_k + 1
+            else:
+                add_row(rows, 'image_missing', t_images=tb.get('image_urls', []), status='missing', note='模板图片/签章缺失')
+            continue
+
         segs = fixed_segments(t_text)
         matched_k = None
         for k in range(j, len(b_items)):
             bb = b_items[k]
             if bb['kind'] != 'paragraph':
                 continue
+            if not bb.get('norm', '') and (bb.get('images') or 0) > 0:
+                continue
             if segments_match(segs, bb.get('norm', '')):
                 matched_k = k
                 break
         if matched_k is not None:
             for k in range(j, matched_k):
-                bb = b_items[k]
-                if bb['kind'] == 'table':
-                    added_tables += 1
-                    add_row(rows, 'table_added', b=bb.get('rows', []), nb=bb.get('nr', 0), mb=bb.get('nc', 0), status='added')
-                else:
-                    added_paragraphs += 1
-                    add_row(rows, 'added', b=bb.get('text', ''), status='added')
+                add_bid_extra(b_items[k])
             bb = b_items[matched_k]
             b_text = bb.get('text', '')
+            parsed = analyze_paragraph_match(t_text, b_text)
+            t_parts = parsed['t_parts'] if parsed else None
+            b_parts = parsed['b_parts'] if parsed else None
+            if parsed and parsed.get('has_extra'):
+                add_extra = next((p['text'] for p in parsed['b_parts'] if p['kind'] == 'extra'), '')
+                findings.append({
+                    'severity': 'manual_review',
+                    'rule_id': 'PARAGRAPH_EXTRA_TEXT',
+                    'message': f'段落固定文字之外新增了内容："{add_extra[:80]}"（模板：{t_text[:60]}）',
+                })
             if t_norm == bb.get('norm', ''):
-                add_row(rows, 'pair', t=t_text, b=b_text, status='same')
+                add_row(rows, 'pair', t=t_text, b=b_text, status='same', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
             else:
                 fills += 1
-                add_row(rows, 'pair', t=t_text, b=b_text, status='filled', note='按模板填写')
+                add_row(rows, 'pair', t=t_text, b=b_text, status='filled', note='按模板填写', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
             diffs = compare_formats(tb.get('fmt', {}), bb.get('fmt', {}))
             if diffs and t_norm == bb.get('norm', ''):
                 format_changes.append({'text': t_text[:40], 'fields': diffs})
@@ -607,6 +887,8 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             bb = b_items[k]
             if bb['kind'] != 'paragraph':
                 continue
+            if not bb.get('norm', '') and (bb.get('images') or 0) > 0:
+                continue
             b_norm = bb.get('norm', '')
             ratio = difflib.SequenceMatcher(None, t_norm, b_norm).ratio()
             covered = sum(len(s) for s in segs if s in b_norm)
@@ -618,13 +900,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 best_ratio, best_k = ratio, k
         if best_k is not None and best_ratio >= 0.62:
             for k in range(j, best_k):
-                bb = b_items[k]
-                if bb['kind'] == 'table':
-                    added_tables += 1
-                    add_row(rows, 'table_added', b=bb.get('rows', []), nb=bb.get('nr', 0), mb=bb.get('nc', 0), status='added')
-                else:
-                    added_paragraphs += 1
-                    add_row(rows, 'added', b=bb.get('text', ''), status='added')
+                add_bid_extra(b_items[k])
             bb = b_items[best_k]
             missing_segs = [s for s in segs if s not in bb.get('norm', '')]
             findings.append({
@@ -633,7 +909,8 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 'message': f'固定文字被修改："{t_text[:80]}" → "{bb.get("text", "")[:80]}"',
                 'detail': {'missing_fixed_text': missing_segs[:6]} if missing_segs else None,
             })
-            add_row(rows, 'pair', t=t_text, b=bb.get('text', ''), status='changed', note='固定文字被改')
+            t_parts, b_parts = build_changed_parts(t_text, bb.get('text', ''))
+            add_row(rows, 'pair', t=t_text, b=bb.get('text', ''), status='changed', note='固定文字被改', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
             diffs = compare_formats(tb.get('fmt', {}), bb.get('fmt', {}))
             if diffs:
                 format_changes.append({'text': t_text[:40], 'fields': diffs})
@@ -659,13 +936,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
 
     # Remaining bid content is added
     for k in range(j, len(b_items)):
-        bb = b_items[k]
-        if bb['kind'] == 'table':
-            added_tables += 1
-            add_row(rows, 'table_added', b=bb.get('rows', []), nb=bb.get('nr', 0), mb=bb.get('nc', 0), status='added')
-        else:
-            added_paragraphs += 1
-            add_row(rows, 'added', b=bb.get('text', ''), status='added')
+        add_bid_extra(b_items[k])
 
     if added_tables:
         findings.append({
@@ -735,6 +1006,8 @@ def build_extra_section(b_blocks, b_sec):
         if b['kind'] == 'table':
             added_tables += 1
             add_row(rows, 'table_added', b=b.get('rows', []), nb=b.get('nr', 0), mb=b.get('nc', 0), status='added')
+        elif (b.get('images') or 0) > 0 and not b.get('text', '').strip():
+            add_row(rows, 'image_added', b_images=b.get('image_urls', []), status='added')
         else:
             added_paragraphs += 1
             add_row(rows, 'added', b=b.get('text', ''), status='added')
@@ -767,6 +1040,8 @@ def build_missing_section(t_blocks, t_sec):
     for b in items:
         if b['kind'] == 'table':
             add_row(rows, 'table_missing', t=b.get('rows', []), md=b.get('nr', 0), nd=b.get('nc', 0), status='missing')
+        elif (b.get('images') or 0) > 0 and not b.get('text', '').strip():
+            add_row(rows, 'image_missing', t_images=b.get('image_urls', []), status='missing', note='整章缺失')
         else:
             add_row(rows, 'missing', t=b.get('text', ''), status='missing', note='整章缺失')
     findings = [{
@@ -843,11 +1118,17 @@ def _status_label(status):
     }.get(status, status)
 
 
-def analyze_pair(tender_path, bid_path):
+def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
     tender_doc = Document(str(tender_path))
     bid_doc = Document(str(bid_path))
-    t_blocks = extract_blocks(tender_doc)
-    b_blocks = extract_blocks(bid_doc)
+    t_ctx = None
+    b_ctx = None
+    if asset_dir is not None:
+        base = Path(asset_dir)
+        t_ctx = {'dir': base / 'tender', 'prefix': f'{asset_prefix}/tender', 'cache': {}}
+        b_ctx = {'dir': base / 'bid', 'prefix': f'{asset_prefix}/bid', 'cache': {}}
+    t_blocks = extract_blocks(tender_doc, t_ctx)
+    b_blocks = extract_blocks(bid_doc, b_ctx)
     chap = find_format_chapter(t_blocks)
     if not chap:
         raise ValueError('未在招标文件中自动定位到“投标/响应/应答文件格式”章节')
@@ -1089,33 +1370,53 @@ def _badge_class(sev):
     return {'critical': 'crit', 'manual_review': 'warn', 'info': 'info'}.get(sev, 'info')
 
 
+_REPORT_RULE_LABELS = {
+    'ADDED_CONTENT': '新增段落', 'EXTRA_BID_SECTION': '模板外章节', 'EXTRA_TABLE_ADDED': '新增表格',
+    'FIXED_TEXT_CHANGED': '固定文字改动', 'FORMAT_OR_LAYOUT_CHANGED': '排版格式差异',
+    'IMAGE_OR_SEAL_ADDED': '图片/签章增加', 'IMAGE_OR_SEAL_MISSING': '图片/签章缺失',
+    'PARAGRAPH_EXTRA_TEXT': '段落额外文字', 'SECTION_TITLE_CHANGED': '章节标题改动',
+    'SECTION_TITLE_OPTION_CHANGED': '标题选项填写', 'TABLE_ROW_OR_HEADER_CHANGED': '表格行/表头改动',
+    'TABLE_STRUCTURE_CHANGED': '表格结构变化', 'TEMPLATE_ITEM_REWRITTEN': '模板条目改写',
+    'TEMPLATE_SECTION_MISSING': '模板章节缺失', 'TEMPLATE_TABLE_MISSING': '模板表格缺失',
+    'TEMPLATE_TEXT_MISSING': '模板文字缺失',
+}
+_REPORT_SEV_LABELS = {'critical': '严重', 'manual_review': '复核', 'info': '提示'}
+
+
 def render_html(result):
     e = html.escape
     css = """
-body{margin:0;background:#f4f6f8;color:#202a35;font-family:'Microsoft YaHei',Arial,sans-serif}
-.wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
-h1{font-size:24px;margin:0 0 6px}.sub{color:#6b7783;font-size:12px;margin-bottom:18px}
-.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:16px 0}
-.card{background:#fff;border:1px solid #e5ebef;border-radius:10px;padding:14px}
-.card b{display:block;font-size:24px}.card small{color:#7a8792;font-size:12px}
-.crit{color:#c0392b}.warn{color:#a66a08}.info{color:#546b7d}
-.panel{background:#fff;border:1px solid #e5ebef;border-radius:12px;padding:18px;margin:16px 0}
-.finding{padding:10px 0;border-bottom:1px solid #eef1f3;font-size:13px}
-.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;margin-right:8px;color:#fff}
-.tag.crit{background:#c0392b}.tag.warn{background:#b47a12}.tag.info{background:#607d8b}
-details{border:1px solid #e3e9ee;border-radius:10px;margin:10px 0;background:#fff}
-summary{cursor:pointer;padding:12px 14px;font-weight:600;font-size:14px}
-summary .right{float:right;font-weight:400;font-size:12px;color:#7a8792}
+body{margin:0;background:#f4f2ec;color:#24313a;font-family:'Noto Sans SC','Source Han Sans SC','PingFang SC','Microsoft YaHei UI','Microsoft YaHei',sans-serif;line-height:1.65}
+.wrap{max-width:1220px;margin:0 auto;padding:34px 24px 64px}
+h1{font-family:'Noto Serif SC','Source Han Serif SC','Songti SC','SimSun',serif;font-size:26px;letter-spacing:1px;margin:0 0 8px;color:#1f3a44}
+h2,h3{font-family:'Noto Serif SC','Source Han Serif SC','Songti SC','SimSun',serif;color:#1f3a44;letter-spacing:.5px}
+.sub{color:#6f7c82;font-size:12px;margin-bottom:20px}
+.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:18px 0}
+.card{background:#fffdf9;border:1px solid #e5e0d6;border-radius:10px;padding:16px 18px;box-shadow:0 1px 2px rgba(36,49,58,.04)}
+.card b{display:block;font-family:'Noto Serif SC','Songti SC','SimSun',serif;font-size:26px;line-height:1.3;font-weight:700}
+.card small{color:#7d888c;font-size:12px;letter-spacing:.5px}
+.crit{color:#a93d32}.warn{color:#8f671f}.info{color:#2a5663}
+.panel{background:#fffdf9;border:1px solid #e5e0d6;border-radius:10px;padding:18px 20px;margin:16px 0;box-shadow:0 1px 2px rgba(36,49,58,.04)}
+.finding{padding:11px 0;border-bottom:1px solid #eee9df;font-size:13px}
+.finding:last-child{border-bottom:0}
+.tag{display:inline-block;padding:2px 9px;border-radius:4px;font-size:11px;margin-right:8px;color:#fff;letter-spacing:.5px}
+.tag.crit{background:#a93d32}.tag.warn{background:#9a7a53}.tag.info{background:#2a5663}
+details{border:1px solid #e5e0d6;border-radius:10px;margin:12px 0;background:#fffdf9;overflow:hidden;box-shadow:0 1px 2px rgba(36,49,58,.04)}
+summary{cursor:pointer;padding:13px 16px;font-weight:600;font-size:14px;color:#24313a;background:#fbf9f4}
+summary .right{float:right;font-weight:400;font-size:12px;color:#7d888c;margin-right:10px}
 table.diff{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}
-table.diff th,table.diff td{border:1px solid #e7edf1;padding:7px 9px;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}
-table.diff th{background:#f3f7fa;text-align:left}
-table.diff td.t{width:50%;background:#fcfdfe}
-table.diff td.b{width:50%;background:#fbfdf9}
-tr.filled td.b{background:#eef9f1}tr.changed td.b{background:#fdeeee}tr.changed td.t{background:#fdeeee}
-tr.missing td.t{background:#fdeeee}tr.added td.b{background:#eef9f1}
+table.diff th,table.diff td{border:1px solid #ebe6dc;padding:8px 10px;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}
+table.diff th{background:#f6f3ec;text-align:left;color:#4d5a5f;font-weight:600;letter-spacing:.5px}
+table.diff td.t{width:50%;background:#fffdf9}
+table.diff td.b{width:50%;background:#fdfcf8}
+tr.filled td.b{background:#f2f8f0}tr.changed td.b{background:#fbf0ee}tr.changed td.t{background:#fbf0ee}
+tr.missing td.t{background:#fbf0ee}tr.added td.b{background:#f2f8f0}
 table.tbl{border-collapse:collapse;width:100%;font-size:11px}
-table.tbl td,table.tbl th{border:1px solid #dce5ec;padding:4px 6px;vertical-align:top}
-.note{color:#85919b;font-size:11px;margin-top:4px}
+table.tbl td,table.tbl th{border:1px solid #e5e0d6;padding:5px 7px;vertical-align:top}
+.note{color:#879195;font-size:11px;margin-top:4px}
+.imgs{display:flex;gap:8px;align-items:flex-start;overflow-x:auto;padding-top:6px}
+.imgs img{flex:0 0 auto;max-height:150px;width:auto;max-width:100%;border:1px solid #ded8cc;border-radius:4px;background:#fff;padding:2px}
+.imgs img:not(:only-child){max-width:calc(50% - 4px)}
 @media print{details{break-inside:avoid}summary{list-style:none}}
 """
     out = [f"<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>智能比对报告</title><style>{css}</style></head><body><div class='wrap'>"]
@@ -1136,8 +1437,9 @@ table.tbl td,table.tbl th{border:1px solid #dce5ec;padding:4px 6px;vertical-alig
     for f in result['findings']:
         sev = f.get('severity', 'info')
         label = {'critical': '严重', 'manual_review': '复核', 'info': '提示'}.get(sev, sev)
+        rule_label = _REPORT_RULE_LABELS.get(f.get('rule_id', ''), '规则核对')
         out.append(f"<div class='finding'><span class='tag {_badge_class(sev)}'>{label}</span>"
-                   f"<b>{e(str(f.get('section_title', '')))}</b> · {e(f.get('rule_id', ''))}<br>{e(f.get('message', ''))}</div>")
+                   f"<b>{e(str(f.get('section_title', '')))}</b> · {e(rule_label)}<br>{e(f.get('message', ''))}</div>")
     out.append('</div>')
     out.append("<h2 style='font-size:18px'>章节可视化对比</h2>")
     for sec in result['sections']:
@@ -1149,13 +1451,17 @@ table.tbl td,table.tbl th{border:1px solid #dce5ec;padding:4px 6px;vertical-alig
         if sec.get('findings'):
             for f in sec['findings']:
                 sev = f.get('severity', 'info')
-                out.append(f"<div class='finding' style='margin:0 14px'><span class='tag {_badge_class(sev)}'>{e(sev)}</span>{e(f.get('message', ''))}</div>")
+                out.append(f"<div class='finding' style='margin:0 14px'><span class='tag {_badge_class(sev)}'>{e(_REPORT_SEV_LABELS.get(sev, '提示'))}</span>{e(f.get('message', ''))}</div>")
         out.append("<table class='diff'><tr><th>招标模板原文</th><th>我方投标文件</th></tr>")
+        def imgs_html(urls):
+            if not urls:
+                return ''
+            return "<div class='imgs'>" + ''.join(f"<img src='{e(str(u))}' loading='lazy'/>" for u in urls) + "</div>"
         for r in sec['rows']:
             t = r.get('type')
             if t == 'pair':
-                out.append(f"<tr class='{e(r.get('status', ''))}'><td class='t'>{e(str(r.get('t', '')))}</td>"
-                           f"<td class='b'>{e(str(r.get('b', '')))}"
+                out.append(f"<tr class='{e(r.get('status', ''))}'><td class='t'>{e(str(r.get('t', '')))}{imgs_html(r.get('t_images'))}</td>"
+                           f"<td class='b'>{e(str(r.get('b', '')))}{imgs_html(r.get('b_images'))}"
                            f"{'<div class=\"note\">' + e(str(r.get('note'))) + '</div>' if r.get('note') else ''}</td></tr>")
             elif t == 'added':
                 out.append(f"<tr class='added'><td class='t'><span class='note'>（模板无）</span></td>"
@@ -1164,6 +1470,11 @@ table.tbl td,table.tbl th{border:1px solid #dce5ec;padding:4px 6px;vertical-alig
                 out.append(f"<tr class='missing'><td class='t'>{e(str(r.get('t', '')))}"
                            f"{'<div class=\"note\">' + e(str(r.get('note'))) + '</div>' if r.get('note') else ''}</td>"
                            f"<td class='b'><span class='note'>（我方无）</span></td></tr>")
+            elif t in ('image_pair', 'image_added', 'image_missing'):
+                left = imgs_html(r.get('t_images')) or "<span class='note'>（模板无）</span>"
+                right = imgs_html(r.get('b_images')) or "<span class='note'>（我方无）</span>"
+                note = f"<div class='note'>{e(str(r.get('note')))}</div>" if r.get('note') else ''
+                out.append(f"<tr class='{e(r.get('status', ''))}'><td class='t'>{left}</td><td class='b'>{right}{note}</td></tr>")
             elif t in ('table_pair', 'table_missing', 'table_added'):
                 def render_tbl(rows):
                     return "<table class='tbl'>" + ''.join('<tr>' + ''.join(f'<td>{e(str(c))}</td>' for c in row) + '</tr>' for row in rows) + '</table>'
