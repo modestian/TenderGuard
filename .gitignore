@@ -1,0 +1,14 @@
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+backend/storage/jobs/*
+!backend/storage/jobs/.gitkeep
+backend/storage/uploads/*
+!backend/storage/uploads/.gitkeep
+材料/格式投标文件参考/
+材料/格式投标文件参考.rar
+*.tsbuildinfo
+材料/excel/*.xlsx
+材料/excel/tests/

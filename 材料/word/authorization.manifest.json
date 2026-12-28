@@ -1,0 +1,41 @@
+{
+  "manifest_version": "1.1",
+  "object_id": "authorization_and_deviation_table",
+  "source_sha256": "2c9ef3f6c51b4bd7cfba98f0aad2c6bbf1b347878d9b08857117940547bd3d1a",
+  "boundary": {
+    "start_regex": "^授权委托书$",
+    "end_regex": "^七、其他资料$"
+  },
+  "editable_paragraphs": [
+    {
+      "source_relative_index": 1,
+      "slots": [
+        {
+          "text": "（姓名）",
+          "candidate_regex": ".{1,30}?"
+        },
+        {
+          "text": "（投标人名称）",
+          "candidate_regex": ".{1,100}?"
+        },
+        {
+          "text": "（代理人姓名）",
+          "candidate_regex": ".{1,30}?"
+        }
+      ]
+    }
+  ],
+  "tables": [
+    {
+      "anchor_regex": "条款编号\\s*\\|\\s*招标要求\\s*\\|\\s*投标应答",
+      "business_key_column": 0,
+      "protected_columns": [
+        0,
+        1
+      ],
+      "editable_columns": [
+        2
+      ]
+    }
+  ]
+}
