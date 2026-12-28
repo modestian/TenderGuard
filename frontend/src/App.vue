@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import axios from "axios";
-type Pair={id:number;document_id:string;role:string;format:"docx"|"xlsx";source?:File;candidate?:File;manifest?:File};
+const uploads=computed(()=>[
+ {key:"tender" as const,title:"招标文件",hint:"招标方提供的原始模板",file:smartTender.value},
+ {key:"bid" as const,title:"我方投标文件",hint:"已填写的待核对文件",file:smartBid.value}
+]);
+function fileSize(bytes:number){
+ return bytes<1048576?Math.ceil(bytes/1024)+" KB":(bytes/1048576).toFixed(1)+" MB";
+}
 const api=axios.create({baseURL:"http://127.0.0.1:8000/api"});
 
 const smartTender=ref<File|null>(null),smartBid=ref<File|null>(null);
@@ -18,7 +24,7 @@ const sectionFilter=ref("all");
 const expanded=reactive<Record<string,boolean>>({});
 const activeView=ref<"home"|"compare"|"risks">("home");
 const smartReady=computed(()=>!!smartTender.value&&!!smartBid.value);
-const isExcel=computed(()=>smartResult.value?.kind==="excel");
+const isExcel=computed(()=>smartResult.value?.kind==="excel"||(!smartResult.value&&fileKind(smartTender.value||smartBid.value)==="xlsx"));
 const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
 const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在自动定位格式章节、拆分章节结构并逐段比对我方文件，请稍候…");
 function fileKind(file:File|null){return file&&file.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx";}
@@ -43,14 +49,17 @@ function cnStatus(s:string){return statusText[s]||s||"—";}
 const ruleLabels:Record<string,string>={ADDED_CONTENT:"新增段落",EXTRA_BID_SECTION:"模板外章节",EXTRA_TABLE_ADDED:"新增表格",FIXED_TEXT_CHANGED:"固定文字改动",FORMAT_OR_LAYOUT_CHANGED:"排版格式差异",IMAGE_OR_SEAL_ADDED:"图片/签章增加",IMAGE_OR_SEAL_MISSING:"图片/签章缺失",PARAGRAPH_EXTRA_TEXT:"段落额外文字",SECTION_TITLE_CHANGED:"章节标题改动",SECTION_TITLE_OPTION_CHANGED:"标题选项填写",TABLE_ROW_OR_HEADER_CHANGED:"表格行/表头改动",TABLE_STRUCTURE_CHANGED:"表格结构变化",TEMPLATE_ITEM_REWRITTEN:"模板条目改写",TEMPLATE_SECTION_MISSING:"模板章节缺失",TEMPLATE_TABLE_MISSING:"模板表格缺失",TEMPLATE_TEXT_MISSING:"模板文字缺失",TABLE_FIXED_CELL_CHANGED:"表格固定单元格改动",TABLE_FIXED_CELL_CLEARED:"表格固定单元格被清空",SHEET_MISSING:"模板工作表缺失",EXTRA_SHEET:"模板外工作表",SHEET_ORDER_CHANGED:"工作表顺序变化",SHEET_STATE_CHANGED:"工作表可见状态变化",SHEET_PROTECTION_CHANGED:"工作表保护状态变化",MERGED_RANGES_CHANGED:"合并单元格变化",PRINT_AREA_CHANGED:"打印区域变化",PAGE_SETUP_CHANGED:"页面设置变化",FIXED_CELL_CHANGED:"固定单元格内容改动",FIXED_CELL_CLEARED:"固定单元格内容被清空",MIXED_TEXT_FILLED:"混合文本填写",FORMULA_CHANGED:"公式改动",CELL_STYLE_CHANGED:"单元格格式改动",FILLED_CELL_STYLE_CHANGED:"填写单元格格式变化",ROW_HEIGHT_CHANGED:"行高变化",COLUMN_WIDTH_CHANGED:"列宽变化",ORIGINAL_IMAGE_REMOVED:"原有图片/签章缺失",IMAGE_ADDED:"新增图片/签章",EXTRA_CELL_CONTENT:"模板外新增内容",EXTERNAL_LINK_TARGET_CHANGED:"外部链接目标变化",EXTERNAL_LINK_PATH_REWRITTEN:"外部链接路径重写",OOXML_FEATURE_INVENTORY_CHANGED:"工作簿对象数量变化",OOXML_FEATURE_PARTS_REVIEW:"工作簿对象部件变化"};
 function ruleText(id:string){return ruleLabels[id]||"规则核对";}
 function pickFile(which:"tender"|"bid",event:Event){
- const target=event.target as HTMLInputElement; setSmartFile(which,target.files?.[0]||null);
+ const target=event.target as HTMLInputElement; if(target.files?.[0])setSmartFile(which,target.files[0]); target.value="";
 }
 function dropFile(which:"tender"|"bid",event:DragEvent){
  smartDrag.value=""; const file=event.dataTransfer?.files?.[0]; if(file)setSmartFile(which,file);
 }
 function setSmartFile(which:"tender"|"bid",file:File|null){
+ if(smartBusy.value)return;
+ if(file&&file.size>300*1024*1024){smartError.value="单个文件不能超过 300 MB";return;}
  const lower=file?.name.toLowerCase()||"";
  if(file&&!lower.endsWith(".docx")&&!lower.endsWith(".xlsx")){smartError.value="请选择 DOCX 或 XLSX 格式的文件";return;}
+ smartResult.value=null;smartJobId.value="";
  if(which==="tender")smartTender.value=file;else smartBid.value=file;
  smartError.value="";
 }
@@ -168,46 +177,67 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
 <div class="shell">
  <header class="topbar">
   <div class="topbar-inner">
-   <div class="brand"><div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h7.5L18 8v12.5H6z"/><path d="M13.5 3.5V8H18"/><path d="M9 14.2l2.1 2.1L15 11.6"/></svg></div><div><b>投标文件完整性检测</b></div></div>
+   <div class="brand">
+    <svg width="32" height="34" viewBox="0 0 32 34" fill="none" aria-hidden="true">
+     <path d="M1 6 16 0l15 6v9c0 9-7 15-15 19C8 30 1 24 1 15Z" fill="#2056c7"/>
+     <path d="M1 6 16 0l15 6-15 6Z" fill="#528cf4"/>
+     <path d="m8 16 6 6 10-11" stroke="white" stroke-width="3.2"/>
+    </svg>
+    <b>投标文件完整性检测</b>
+   </div>
    <nav class="main-nav">
     <button class="nav-item" :class="{active:activeView==='home'}" @click="goView('home')">智能检测</button>
     <button class="nav-item" :class="{active:activeView==='compare'}" :disabled="!smartResult" @click="goView('compare')">{{isExcel?"工作表对照":"章节对照"}}</button>
     <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单<em v-if="smartResult?.summary?.critical" class="crit">{{smartResult.summary.critical}}</em><em v-else-if="smartResult" class="warn">{{smartResult.findings?.length||0}}</em></button>
    </nav>
+   <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>本地工作台</span>
   </div>
  </header>
  <main>
   <template v-if="activeView==='home'">
-  <section class="smart-panel upload-home">
+  <section class="upload-home">
    <div class="smart-head">
-    <div><div class="eyebrow">本地智能核对</div><h2>智能检测</h2><p>上传招标文件和我方已填写的投标文件，自动定位格式章节并逐项核对。</p></div>
+    <h1>文件比对</h1>
+    <p>上传招标文件和我方投标文件，检查固定内容、格式和结构差异。</p>
    </div>
-   <el-alert v-if="smartError" :title="smartError" type="error" show-icon :closable="true" @close="smartError=''"/>
-   <div class="smart-uploads">
-    <label class="smart-drop" :class="{active:smartDrag==='tender',filled:!!smartTender}" @dragover.prevent="smartDrag='tender'" @dragleave.prevent="smartDrag=''" @drop.prevent="dropFile('tender',$event)">
-     <span class="drop-kicker">01 · 模板原件</span>
-     <b>招标文件</b>
-     <small>{{smartTender?smartTender.name:"含“投标/响应文件格式”章节的 DOCX，或报价/格式 XLSX 文件"}}</small>
-     <span class="drop-action">{{smartTender?"点击更换文件":"选择或拖拽文件到此处"}}</span>
-     <input type="file" accept=".docx,.xlsx" @change="pickFile('tender',$event)"/>
-    </label>
-    <div class="smart-vs">对照</div>
-    <label class="smart-drop" :class="{active:smartDrag==='bid',filled:!!smartBid}" @dragover.prevent="smartDrag='bid'" @dragleave.prevent="smartDrag=''" @drop.prevent="dropFile('bid',$event)">
-     <span class="drop-kicker">02 · 投标文件</span>
-     <b>我方投标文件</b>
-     <small>{{smartBid?smartBid.name:"已填写完成的 DOCX 或 XLSX 投标文件"}}</small>
-     <span class="drop-action">{{smartBid?"点击更换文件":"选择或拖拽文件到此处"}}</span>
-     <input type="file" accept=".docx,.xlsx" @change="pickFile('bid',$event)"/>
-    </label>
-   </div>
-   <div class="smart-actions">
-    <div class="hint">本机处理，文件不上传外部服务器 · 支持 DOCX / XLSX，单文件不超过 300 MB</div>
-    <div class="smart-buttons">
-     <el-button v-if="smartTender||smartBid||smartResult" plain @click="resetSmart">清空</el-button>
-     <el-button type="primary" size="large" :loading="smartBusy" :disabled="!smartReady" @click="startSmartDetect">{{smartBusy?"正在智能比对…":"开始智能检测"}}</el-button>
+   <div class="upload-panel" :aria-busy="smartBusy">
+    <div class="smart-uploads">
+     <div v-for="(item,i) in uploads" :key="item.key" class="upload-field">
+      <h2><span>{{i+1}}</span>{{item.title}}</h2>
+      <label class="smart-drop" :class="[item.key,{active:smartDrag===item.key,filled:item.file}]"
+       @dragover.prevent="smartDrag=item.key" @dragleave.prevent="smartDrag=''" @drop.prevent="dropFile(item.key,$event)">
+       <input type="file" accept=".docx,.xlsx" :aria-label="'选择'+item.title" :disabled="smartBusy" @change="pickFile(item.key,$event)"/>
+       <svg class="file-art" viewBox="0 0 88 76" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round">
+        <rect x="20" y="10" width="40" height="52" rx="3" transform="rotate(-12 40 36)" fill="currentColor" opacity=".14"/>
+        <path d="M28 5h31l12 12v44H28z" fill="white" stroke-width="1.8"/>
+        <path d="M59 5v12h12" fill="currentColor" fill-opacity=".18" stroke-width="1.8"/>
+        <path d="M36 19h14M36 28h26M36 35h26M36 42h18" stroke-width="2.5" opacity=".6"/>
+        <circle cx="64" cy="55" r="14" fill="currentColor" stroke="white" stroke-width="3"/>
+        <path :d="item.file?'m58 55 4 4 8-9':i?'m59 59 1-4 8-8 3 3-8 8z':'M58 52h12M58 57h8'" stroke="white" stroke-width="2"/>
+       </svg>
+       <b :title="item.file?.name">{{item.file?.name||item.hint}}</b>
+       <small>{{item.file?fileKind(item.file).toUpperCase()+" · "+fileSize(item.file.size):"将文件拖到此处，或点击选择"}}</small>
+       <span class="drop-action"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>{{item.file?"更换文件":"选择文件"}}</span>
+      </label>
+     </div>
     </div>
+    <el-alert v-if="smartError" :title="smartError" type="error" show-icon @close="smartError=''"/>
+    <div class="smart-actions">
+     <div class="hint">两份文件须同为 DOCX 或 XLSX，单个文件最大 300 MB</div>
+     <div class="smart-buttons">
+      <el-button v-if="smartTender||smartBid" :disabled="smartBusy" @click="resetSmart">清空</el-button>
+      <el-button type="primary" size="large" :loading="smartBusy" :disabled="!smartReady" @click="startSmartDetect">{{smartBusy?"正在比对…":"开始检测"}}<svg v-if="!smartBusy" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></el-button>
+     </div>
+    </div>
+    <div v-if="smartBusy" class="smart-loading" role="status">{{smartLoadingText}}</div>
    </div>
-   <div v-if="smartBusy" class="smart-loading"><div class="scan-bar"><i></i></div><span>{{smartLoadingText}}</span></div>
+   <section class="scope">
+    <h2>检测范围</h2>
+    <div class="formats">
+     <div><span>W</span><div><b>Word 文档</b><p>定位投标或响应文件格式章节，逐段核对文字、表格和图片。</p></div></div>
+     <div><span>X</span><div><b>Excel 工作簿</b><p>按工作表核对单元格内容、公式、格式和图片。</p></div></div>
+    </div>
+   </section>
   </section>
   </template>
 
@@ -331,10 +361,10 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
   <template v-if="smartResult">
    <section class="view-page">
     <div class="view-head">
-     <div><div class="eyebrow">核对结果</div><h2>{{isExcel?"风险清单与工作表明细":"风险清单与章节明细"}}</h2><p>点击风险项可定位到对应章节；所有严重风险和人工复核项均需人工确认。</p></div>
+     <div><h2>{{isExcel?"风险清单与工作表明细":"风险清单与章节明细"}}</h2><p>点击风险项查看对应{{isExcel?"工作表":"章节"}}，请逐项确认严重风险和人工复核项。</p></div>
      <div class="smart-buttons">
       <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
-      <el-button plain @click="goView('compare')">回到章节对照</el-button>
+      <el-button plain @click="goView('compare')">返回{{isExcel?"工作表":"章节"}}对照</el-button>
       <el-button type="primary" plain @click="openSmartHtml">打开完整报告 ↗</el-button>
      </div>
     </div>
@@ -351,19 +381,19 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
     <aside class="risk-side">
      <h3>风险清单 <span>{{smartResult.findings.length}}</span></h3>
      <div v-if="!smartResult.findings.length" class="clean">未发现需要提示的差异。</div>
-     <div v-for="(f,j) in smartResult.findings" :key="j" class="risk-item" :class="f.severity" @click="gotoSection(f.section_id)">
+     <div role="button" tabindex="0" @keydown.enter="gotoSection(f.section_id)" @keydown.space.prevent="gotoSection(f.section_id)" v-for="(f,j) in smartResult.findings" :key="j" class="risk-item" :class="f.severity" @click="gotoSection(f.section_id)">
       <div class="risk-top"><el-tag size="small" :type="sevType[f.severity]">{{sevLabel[f.severity]||cnStatus(f.severity)}}</el-tag><b>{{f.section_title}}</b></div>
       <p>{{f.message}}</p>
-      <small>第 {{f.section_index}} 节 · {{ruleText(f.rule_id)}}</small>
+      <small>第 {{f.section_index}} {{isExcel?"张表":"节"}} · {{ruleText(f.rule_id)}}</small>
      </div>
     </aside>
     <div class="diff-main">
      <div class="filter-bar">
       <button v-for="ft in filters" :key="ft.key" :class="{active:sectionFilter===ft.key}" @click="sectionFilter=ft.key">{{ft.key==="missing"&&isExcel?"工作表缺失":ft.key==="extra"&&isExcel?"模板外工作表":ft.label}} <em>{{filterCounts[ft.key]||0}}</em></button>
      </div>
-     <div v-if="!filteredSections.length" class="empty-filter">该分类下没有章节</div>
+     <div v-if="!filteredSections.length" class="empty-filter">该分类下没有{{isExcel?"工作表":"章节"}}</div>
      <div v-for="sec in filteredSections" :key="sec.id" :id="'smart-'+sec.id" class="sec-card" :class="[sec.status,{open:expanded[sec.id]}]">
-      <div class="sec-head" @click="toggleSection(sec.id)">
+      <div role="button" tabindex="0" :aria-expanded="!!expanded[sec.id]" @keydown.enter="toggleSection(sec.id)" @keydown.space.prevent="toggleSection(sec.id)" class="sec-head" @click="toggleSection(sec.id)">
        <div class="sec-title"><span class="sec-index">{{String(sec.index).padStart(2,"0")}}</span><div><b>{{sec.title}}</b><small v-if="sec.bid_title&&sec.bid_title!==sec.template_title">我方标题：{{sec.bid_title}}</small></div></div>
        <div class="sec-meta">
         <span class="mini">模板 {{sec.template_blocks}} {{isExcel?"格":"段"}} / 我方 {{sec.bid_blocks}} {{isExcel?"格":"段"}}</span>
@@ -446,7 +476,7 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
          </div>
         </template>
        </div>
-       <div v-else class="clean">该章节未提取到可比对内容。</div>
+       <div v-else class="clean">该{{isExcel?"工作表":"章节"}}未提取到可比对内容。</div>
       </div>
      </div>
     </div>
@@ -456,7 +486,7 @@ function assetUrl(url:string){return /^(https?:|data:)/i.test(url)?url:`http://1
   <div v-else class="empty-view"><p>还没有智能检测结果。</p><el-button type="primary" @click="goView('home')">去上传文件</el-button></div>
   </template>
 
-  <footer>投标文件完整性检测工作台 · 本地离线处理 · 原始模板只读</footer>
+  <footer>文件在本机处理，原件保持只读。检测结果仅供人工复核。</footer>
  </main>
 </div>
 </template>

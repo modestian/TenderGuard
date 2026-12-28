@@ -1,5 +1,12 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import axios from "axios";
+const uploads = computed(() => [
+    { key: "tender", title: "招标文件", hint: "招标方提供的原始模板", file: smartTender.value },
+    { key: "bid", title: "我方投标文件", hint: "已填写的待核对文件", file: smartBid.value }
+]);
+function fileSize(bytes) {
+    return bytes < 1048576 ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
+}
 const api = axios.create({ baseURL: "http://127.0.0.1:8000/api" });
 const smartTender = ref(null), smartBid = ref(null);
 const smartBusy = ref(false), smartError = ref(""), smartJobId = ref(""), smartResult = ref(null);
@@ -15,7 +22,7 @@ const sectionFilter = ref("all");
 const expanded = reactive({});
 const activeView = ref("home");
 const smartReady = computed(() => !!smartTender.value && !!smartBid.value);
-const isExcel = computed(() => smartResult.value?.kind === "excel");
+const isExcel = computed(() => smartResult.value?.kind === "excel" || (!smartResult.value && fileKind(smartTender.value || smartBid.value) === "xlsx"));
 const smartFileExt = computed(() => smartTender.value?.name.toLowerCase().endsWith(".xlsx") ? "xlsx" : "docx");
 const smartLoadingText = computed(() => smartFileExt.value === "xlsx" ? "正在逐个工作表比对单元格、公式、格式与图片，请稍候…" : "正在自动定位格式章节、拆分章节结构并逐段比对我方文件，请稍候…");
 function fileKind(file) { return file && file.name.toLowerCase().endsWith(".xlsx") ? "xlsx" : "docx"; }
@@ -43,7 +50,9 @@ const ruleLabels = { ADDED_CONTENT: "新增段落", EXTRA_BID_SECTION: "模板�
 function ruleText(id) { return ruleLabels[id] || "规则核对"; }
 function pickFile(which, event) {
     const target = event.target;
-    setSmartFile(which, target.files?.[0] || null);
+    if (target.files?.[0])
+        setSmartFile(which, target.files[0]);
+    target.value = "";
 }
 function dropFile(which, event) {
     smartDrag.value = "";
@@ -52,11 +61,19 @@ function dropFile(which, event) {
         setSmartFile(which, file);
 }
 function setSmartFile(which, file) {
+    if (smartBusy.value)
+        return;
+    if (file && file.size > 300 * 1024 * 1024) {
+        smartError.value = "单个文件不能超过 300 MB";
+        return;
+    }
     const lower = file?.name.toLowerCase() || "";
     if (file && !lower.endsWith(".docx") && !lower.endsWith(".xlsx")) {
         smartError.value = "请选择 DOCX 或 XLSX 格式的文件";
         return;
     }
+    smartResult.value = null;
+    smartJobId.value = "";
     if (which === "tender")
         smartTender.value = file;
     else
@@ -218,30 +235,26 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.d
 __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
     ...{ class: "brand" },
 });
-__VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
-    ...{ class: "mark" },
+__VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
+    width: "32",
+    height: "34",
+    viewBox: "0 0 32 34",
+    fill: "none",
     'aria-hidden': "true",
 });
-__VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
-    viewBox: "0 0 24 24",
-    width: "18",
-    height: "18",
-    fill: "none",
-    stroke: "currentColor",
-    'stroke-width': "1.8",
-    'stroke-linecap': "round",
-    'stroke-linejoin': "round",
+__VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+    d: "M1 6 16 0l15 6v9c0 9-7 15-15 19C8 30 1 24 1 15Z",
+    fill: "#2056c7",
 });
 __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
-    d: "M6 3.5h7.5L18 8v12.5H6z",
+    d: "M1 6 16 0l15 6-15 6Z",
+    fill: "#528cf4",
 });
 __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
-    d: "M13.5 3.5V8H18",
+    d: "m8 16 6 6 10-11",
+    stroke: "white",
+    'stroke-width': "3.2",
 });
-__VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
-    d: "M9 14.2l2.1 2.1L15 11.6",
-});
-__VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
 __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
 __VLS_asFunctionalElement(__VLS_intrinsicElements.nav, __VLS_intrinsicElements.nav)({
     ...{ class: "main-nav" },
@@ -282,20 +295,144 @@ else if (__VLS_ctx.smartResult) {
     });
     (__VLS_ctx.smartResult.findings?.length || 0);
 }
+__VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+    ...{ class: "local" },
+});
+__VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
+    viewBox: "0 0 24 24",
+    'aria-hidden': "true",
+});
+__VLS_asFunctionalElement(__VLS_intrinsicElements.rect)({
+    x: "2",
+    y: "4",
+    width: "20",
+    height: "14",
+    rx: "2",
+});
+__VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+    d: "M8 21h8M12 18v3",
+});
 __VLS_asFunctionalElement(__VLS_intrinsicElements.main, __VLS_intrinsicElements.main)({});
 if (__VLS_ctx.activeView === 'home') {
     __VLS_asFunctionalElement(__VLS_intrinsicElements.section, __VLS_intrinsicElements.section)({
-        ...{ class: "smart-panel upload-home" },
+        ...{ class: "upload-home" },
     });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
         ...{ class: "smart-head" },
     });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
-        ...{ class: "eyebrow" },
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.h2, __VLS_intrinsicElements.h2)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.h1, __VLS_intrinsicElements.h1)({});
     __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+        ...{ class: "upload-panel" },
+        'aria-busy': (__VLS_ctx.smartBusy),
+    });
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+        ...{ class: "smart-uploads" },
+    });
+    for (const [item, i] of __VLS_getVForSourceType((__VLS_ctx.uploads))) {
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+            key: (item.key),
+            ...{ class: "upload-field" },
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.h2, __VLS_intrinsicElements.h2)({});
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+        (i + 1);
+        (item.title);
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.label, __VLS_intrinsicElements.label)({
+            ...{ onDragover: (...[$event]) => {
+                    if (!(__VLS_ctx.activeView === 'home'))
+                        return;
+                    __VLS_ctx.smartDrag = item.key;
+                } },
+            ...{ onDragleave: (...[$event]) => {
+                    if (!(__VLS_ctx.activeView === 'home'))
+                        return;
+                    __VLS_ctx.smartDrag = '';
+                } },
+            ...{ onDrop: (...[$event]) => {
+                    if (!(__VLS_ctx.activeView === 'home'))
+                        return;
+                    __VLS_ctx.dropFile(item.key, $event);
+                } },
+            ...{ class: "smart-drop" },
+            ...{ class: ([item.key, { active: __VLS_ctx.smartDrag === item.key, filled: item.file }]) },
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.input)({
+            ...{ onChange: (...[$event]) => {
+                    if (!(__VLS_ctx.activeView === 'home'))
+                        return;
+                    __VLS_ctx.pickFile(item.key, $event);
+                } },
+            type: "file",
+            accept: ".docx,.xlsx",
+            'aria-label': ('选择' + item.title),
+            disabled: (__VLS_ctx.smartBusy),
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
+            ...{ class: "file-art" },
+            viewBox: "0 0 88 76",
+            'aria-hidden': "true",
+            fill: "none",
+            stroke: "currentColor",
+            'stroke-linejoin': "round",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.rect)({
+            x: "20",
+            y: "10",
+            width: "40",
+            height: "52",
+            rx: "3",
+            transform: "rotate(-12 40 36)",
+            fill: "currentColor",
+            opacity: ".14",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+            d: "M28 5h31l12 12v44H28z",
+            fill: "white",
+            'stroke-width': "1.8",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+            d: "M59 5v12h12",
+            fill: "currentColor",
+            'fill-opacity': ".18",
+            'stroke-width': "1.8",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+            d: "M36 19h14M36 28h26M36 35h26M36 42h18",
+            'stroke-width': "2.5",
+            opacity: ".6",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.circle)({
+            cx: "64",
+            cy: "55",
+            r: "14",
+            fill: "currentColor",
+            stroke: "white",
+            'stroke-width': "3",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+            d: (item.file ? 'm58 55 4 4 8-9' : i ? 'm59 59 1-4 8-8 3 3-8 8z' : 'M58 52h12M58 57h8'),
+            stroke: "white",
+            'stroke-width': "2",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({
+            title: (item.file?.name),
+        });
+        (item.file?.name || item.hint);
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
+        (item.file ? __VLS_ctx.fileKind(item.file).toUpperCase() + " · " + __VLS_ctx.fileSize(item.file.size) : "将文件拖到此处，或点击选择");
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
+            ...{ class: "drop-action" },
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
+            viewBox: "0 0 24 24",
+            'aria-hidden': "true",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+            d: "M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6",
+        });
+        (item.file ? "更换文件" : "选择文件");
+    }
     if (__VLS_ctx.smartError) {
         const __VLS_0 = {}.ElAlert;
         /** @type {[typeof __VLS_components.ElAlert, typeof __VLS_components.elAlert, ]} */ ;
@@ -305,14 +442,12 @@ if (__VLS_ctx.activeView === 'home') {
             title: (__VLS_ctx.smartError),
             type: "error",
             showIcon: true,
-            closable: (true),
         }));
         const __VLS_2 = __VLS_1({
             ...{ 'onClose': {} },
             title: (__VLS_ctx.smartError),
             type: "error",
             showIcon: true,
-            closable: (true),
         }, ...__VLS_functionalComponentArgsRest(__VLS_1));
         let __VLS_4;
         let __VLS_5;
@@ -329,88 +464,6 @@ if (__VLS_ctx.activeView === 'home') {
         var __VLS_3;
     }
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
-        ...{ class: "smart-uploads" },
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.label, __VLS_intrinsicElements.label)({
-        ...{ onDragover: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.smartDrag = 'tender';
-            } },
-        ...{ onDragleave: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.smartDrag = '';
-            } },
-        ...{ onDrop: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.dropFile('tender', $event);
-            } },
-        ...{ class: "smart-drop" },
-        ...{ class: ({ active: __VLS_ctx.smartDrag === 'tender', filled: !!__VLS_ctx.smartTender }) },
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
-        ...{ class: "drop-kicker" },
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
-    (__VLS_ctx.smartTender ? __VLS_ctx.smartTender.name : "含“投标/响应文件格式”章节的 DOCX，或报价/格式 XLSX 文件");
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
-        ...{ class: "drop-action" },
-    });
-    (__VLS_ctx.smartTender ? "点击更换文件" : "选择或拖拽文件到此处");
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.input)({
-        ...{ onChange: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.pickFile('tender', $event);
-            } },
-        type: "file",
-        accept: ".docx,.xlsx",
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
-        ...{ class: "smart-vs" },
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.label, __VLS_intrinsicElements.label)({
-        ...{ onDragover: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.smartDrag = 'bid';
-            } },
-        ...{ onDragleave: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.smartDrag = '';
-            } },
-        ...{ onDrop: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.dropFile('bid', $event);
-            } },
-        ...{ class: "smart-drop" },
-        ...{ class: ({ active: __VLS_ctx.smartDrag === 'bid', filled: !!__VLS_ctx.smartBid }) },
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
-        ...{ class: "drop-kicker" },
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
-    (__VLS_ctx.smartBid ? __VLS_ctx.smartBid.name : "已填写完成的 DOCX 或 XLSX 投标文件");
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({
-        ...{ class: "drop-action" },
-    });
-    (__VLS_ctx.smartBid ? "点击更换文件" : "选择或拖拽文件到此处");
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.input)({
-        ...{ onChange: (...[$event]) => {
-                if (!(__VLS_ctx.activeView === 'home'))
-                    return;
-                __VLS_ctx.pickFile('bid', $event);
-            } },
-        type: "file",
-        accept: ".docx,.xlsx",
-    });
-    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
         ...{ class: "smart-actions" },
     });
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
@@ -419,17 +472,17 @@ if (__VLS_ctx.activeView === 'home') {
     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
         ...{ class: "smart-buttons" },
     });
-    if (__VLS_ctx.smartTender || __VLS_ctx.smartBid || __VLS_ctx.smartResult) {
+    if (__VLS_ctx.smartTender || __VLS_ctx.smartBid) {
         const __VLS_8 = {}.ElButton;
         /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
         // @ts-ignore
         const __VLS_9 = __VLS_asFunctionalComponent(__VLS_8, new __VLS_8({
             ...{ 'onClick': {} },
-            plain: true,
+            disabled: (__VLS_ctx.smartBusy),
         }));
         const __VLS_10 = __VLS_9({
             ...{ 'onClick': {} },
-            plain: true,
+            disabled: (__VLS_ctx.smartBusy),
         }, ...__VLS_functionalComponentArgsRest(__VLS_9));
         let __VLS_12;
         let __VLS_13;
@@ -464,19 +517,41 @@ if (__VLS_ctx.activeView === 'home') {
         onClick: (__VLS_ctx.startSmartDetect)
     };
     __VLS_19.slots.default;
-    (__VLS_ctx.smartBusy ? "正在智能比对…" : "开始智能检测");
+    (__VLS_ctx.smartBusy ? "正在比对…" : "开始检测");
+    if (!__VLS_ctx.smartBusy) {
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.svg, __VLS_intrinsicElements.svg)({
+            viewBox: "0 0 24 24",
+            'aria-hidden': "true",
+        });
+        __VLS_asFunctionalElement(__VLS_intrinsicElements.path)({
+            d: "M3 12h17m-7-7 7 7-7 7",
+        });
+    }
     var __VLS_19;
     if (__VLS_ctx.smartBusy) {
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "smart-loading" },
+            role: "status",
         });
-        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
-            ...{ class: "scan-bar" },
-        });
-        __VLS_asFunctionalElement(__VLS_intrinsicElements.i, __VLS_intrinsicElements.i)({});
-        __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
         (__VLS_ctx.smartLoadingText);
     }
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.section, __VLS_intrinsicElements.section)({
+        ...{ class: "scope" },
+    });
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.h2, __VLS_intrinsicElements.h2)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+        ...{ class: "formats" },
+    });
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.span, __VLS_intrinsicElements.span)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.b, __VLS_intrinsicElements.b)({});
+    __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
 }
 else if (__VLS_ctx.activeView === 'compare') {
     if (__VLS_ctx.smartResult) {
@@ -999,12 +1074,10 @@ else if (__VLS_ctx.activeView === 'risks') {
             ...{ class: "view-head" },
         });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({});
-        __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
-            ...{ class: "eyebrow" },
-        });
         __VLS_asFunctionalElement(__VLS_intrinsicElements.h2, __VLS_intrinsicElements.h2)({});
         (__VLS_ctx.isExcel ? "风险清单与工作表明细" : "风险清单与章节明细");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.p, __VLS_intrinsicElements.p)({});
+        (__VLS_ctx.isExcel ? "工作表" : "章节");
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
             ...{ class: "smart-buttons" },
         });
@@ -1052,6 +1125,7 @@ else if (__VLS_ctx.activeView === 'risks') {
             }
         };
         __VLS_43.slots.default;
+        (__VLS_ctx.isExcel ? "工作表" : "章节");
         var __VLS_43;
         const __VLS_48 = {}.ElButton;
         /** @type {[typeof __VLS_components.ElButton, typeof __VLS_components.elButton, typeof __VLS_components.ElButton, typeof __VLS_components.elButton, ]} */ ;
@@ -1138,6 +1212,28 @@ else if (__VLS_ctx.activeView === 'risks') {
         }
         for (const [f, j] of __VLS_getVForSourceType((__VLS_ctx.smartResult.findings))) {
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                ...{ onKeydown: (...[$event]) => {
+                        if (!!(__VLS_ctx.activeView === 'home'))
+                            return;
+                        if (!!(__VLS_ctx.activeView === 'compare'))
+                            return;
+                        if (!(__VLS_ctx.activeView === 'risks'))
+                            return;
+                        if (!(__VLS_ctx.smartResult))
+                            return;
+                        __VLS_ctx.gotoSection(f.section_id);
+                    } },
+                ...{ onKeydown: (...[$event]) => {
+                        if (!!(__VLS_ctx.activeView === 'home'))
+                            return;
+                        if (!!(__VLS_ctx.activeView === 'compare'))
+                            return;
+                        if (!(__VLS_ctx.activeView === 'risks'))
+                            return;
+                        if (!(__VLS_ctx.smartResult))
+                            return;
+                        __VLS_ctx.gotoSection(f.section_id);
+                    } },
                 ...{ onClick: (...[$event]) => {
                         if (!!(__VLS_ctx.activeView === 'home'))
                             return;
@@ -1149,6 +1245,8 @@ else if (__VLS_ctx.activeView === 'risks') {
                             return;
                         __VLS_ctx.gotoSection(f.section_id);
                     } },
+                role: "button",
+                tabindex: "0",
                 key: (j),
                 ...{ class: "risk-item" },
                 ...{ class: (f.severity) },
@@ -1176,6 +1274,7 @@ else if (__VLS_ctx.activeView === 'risks') {
             (f.message);
             __VLS_asFunctionalElement(__VLS_intrinsicElements.small, __VLS_intrinsicElements.small)({});
             (f.section_index);
+            (__VLS_ctx.isExcel ? "张表" : "节");
             (__VLS_ctx.ruleText(f.rule_id));
         }
         __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
@@ -1208,6 +1307,7 @@ else if (__VLS_ctx.activeView === 'risks') {
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
                 ...{ class: "empty-filter" },
             });
+            (__VLS_ctx.isExcel ? "工作表" : "章节");
         }
         for (const [sec] of __VLS_getVForSourceType((__VLS_ctx.filteredSections))) {
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
@@ -1217,6 +1317,28 @@ else if (__VLS_ctx.activeView === 'risks') {
                 ...{ class: ([sec.status, { open: __VLS_ctx.expanded[sec.id] }]) },
             });
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
+                ...{ onKeydown: (...[$event]) => {
+                        if (!!(__VLS_ctx.activeView === 'home'))
+                            return;
+                        if (!!(__VLS_ctx.activeView === 'compare'))
+                            return;
+                        if (!(__VLS_ctx.activeView === 'risks'))
+                            return;
+                        if (!(__VLS_ctx.smartResult))
+                            return;
+                        __VLS_ctx.toggleSection(sec.id);
+                    } },
+                ...{ onKeydown: (...[$event]) => {
+                        if (!!(__VLS_ctx.activeView === 'home'))
+                            return;
+                        if (!!(__VLS_ctx.activeView === 'compare'))
+                            return;
+                        if (!(__VLS_ctx.activeView === 'risks'))
+                            return;
+                        if (!(__VLS_ctx.smartResult))
+                            return;
+                        __VLS_ctx.toggleSection(sec.id);
+                    } },
                 ...{ onClick: (...[$event]) => {
                         if (!!(__VLS_ctx.activeView === 'home'))
                             return;
@@ -1228,6 +1350,9 @@ else if (__VLS_ctx.activeView === 'risks') {
                             return;
                         __VLS_ctx.toggleSection(sec.id);
                     } },
+                role: "button",
+                tabindex: "0",
+                'aria-expanded': (!!__VLS_ctx.expanded[sec.id]),
                 ...{ class: "sec-head" },
             });
             __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
@@ -1625,6 +1750,7 @@ else if (__VLS_ctx.activeView === 'risks') {
                     __VLS_asFunctionalElement(__VLS_intrinsicElements.div, __VLS_intrinsicElements.div)({
                         ...{ class: "clean" },
                     });
+                    (__VLS_ctx.isExcel ? "工作表" : "章节");
                 }
             }
         }
@@ -1670,7 +1796,6 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['topbar']} */ ;
 /** @type {__VLS_StyleScopedClasses['topbar-inner']} */ ;
 /** @type {__VLS_StyleScopedClasses['brand']} */ ;
-/** @type {__VLS_StyleScopedClasses['mark']} */ ;
 /** @type {__VLS_StyleScopedClasses['main-nav']} */ ;
 /** @type {__VLS_StyleScopedClasses['nav-item']} */ ;
 /** @type {__VLS_StyleScopedClasses['active']} */ ;
@@ -1680,27 +1805,23 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['active']} */ ;
 /** @type {__VLS_StyleScopedClasses['crit']} */ ;
 /** @type {__VLS_StyleScopedClasses['warn']} */ ;
-/** @type {__VLS_StyleScopedClasses['smart-panel']} */ ;
+/** @type {__VLS_StyleScopedClasses['local']} */ ;
 /** @type {__VLS_StyleScopedClasses['upload-home']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-head']} */ ;
-/** @type {__VLS_StyleScopedClasses['eyebrow']} */ ;
+/** @type {__VLS_StyleScopedClasses['upload-panel']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-uploads']} */ ;
+/** @type {__VLS_StyleScopedClasses['upload-field']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-drop']} */ ;
 /** @type {__VLS_StyleScopedClasses['active']} */ ;
 /** @type {__VLS_StyleScopedClasses['filled']} */ ;
-/** @type {__VLS_StyleScopedClasses['drop-kicker']} */ ;
-/** @type {__VLS_StyleScopedClasses['drop-action']} */ ;
-/** @type {__VLS_StyleScopedClasses['smart-vs']} */ ;
-/** @type {__VLS_StyleScopedClasses['smart-drop']} */ ;
-/** @type {__VLS_StyleScopedClasses['active']} */ ;
-/** @type {__VLS_StyleScopedClasses['filled']} */ ;
-/** @type {__VLS_StyleScopedClasses['drop-kicker']} */ ;
+/** @type {__VLS_StyleScopedClasses['file-art']} */ ;
 /** @type {__VLS_StyleScopedClasses['drop-action']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-actions']} */ ;
 /** @type {__VLS_StyleScopedClasses['hint']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-buttons']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-loading']} */ ;
-/** @type {__VLS_StyleScopedClasses['scan-bar']} */ ;
+/** @type {__VLS_StyleScopedClasses['scope']} */ ;
+/** @type {__VLS_StyleScopedClasses['formats']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-result']} */ ;
 /** @type {__VLS_StyleScopedClasses['compare-layout']} */ ;
 /** @type {__VLS_StyleScopedClasses['preview-panel']} */ ;
@@ -1791,7 +1912,6 @@ __VLS_asFunctionalElement(__VLS_intrinsicElements.footer, __VLS_intrinsicElement
 /** @type {__VLS_StyleScopedClasses['empty-view']} */ ;
 /** @type {__VLS_StyleScopedClasses['view-page']} */ ;
 /** @type {__VLS_StyleScopedClasses['view-head']} */ ;
-/** @type {__VLS_StyleScopedClasses['eyebrow']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-buttons']} */ ;
 /** @type {__VLS_StyleScopedClasses['smart-cards']} */ ;
 /** @type {__VLS_StyleScopedClasses['risk-summary']} */ ;
@@ -1892,6 +2012,8 @@ var __VLS_dollars;
 const __VLS_self = (await import('vue')).defineComponent({
     setup() {
         return {
+            uploads: uploads,
+            fileSize: fileSize,
             smartTender: smartTender,
             smartBid: smartBid,
             smartBusy: smartBusy,
@@ -1907,6 +2029,7 @@ const __VLS_self = (await import('vue')).defineComponent({
             smartReady: smartReady,
             isExcel: isExcel,
             smartLoadingText: smartLoadingText,
+            fileKind: fileKind,
             goView: goView,
             statusMeta: statusMeta,
             secStatusType: secStatusType,
