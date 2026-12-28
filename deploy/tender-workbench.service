@@ -1,0 +1,12 @@
+[Unit]
+Description=Tender Integrity Workbench API
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/tender-integrity-workbench
+ExecStart=/opt/tender-integrity-workbench/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

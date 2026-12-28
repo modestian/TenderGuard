@@ -7,7 +7,7 @@ const uploads = computed(() => [
 function fileSize(bytes) {
     return bytes < 1048576 ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
 }
-const api = axios.create({ baseURL: "http://127.0.0.1:8000/api" });
+const api = axios.create({ baseURL: "/api" });
 const smartTender = ref(null), smartBids = ref([]);
 const smartBid = computed(() => smartBids.value[0] || null);
 const multiResult = computed(() => smartResult.value?.bid_files?.length > 1);
@@ -159,7 +159,7 @@ function gotoSection(id) {
     nextTick(() => document.getElementById("smart-" + id)?.scrollIntoView({ behavior: "smooth", block: "start" }));
 }
 function openSmartHtml() { if (smartJobId.value)
-    window.open(`http://127.0.0.1:8000/api/smart/report/${smartJobId.value}/html`, "_blank"); }
+    window.open(`/api/smart/report/${smartJobId.value}/html`, "_blank"); }
 let jumpLockUntil = 0, scrollRaf = 0;
 function syncActiveAligned() {
     if (activeView.value !== "compare" || Date.now() < jumpLockUntil)
@@ -232,7 +232,7 @@ function cellStyle(c) {
         return { gridColumn: `${c.col} / span ${span}` };
     return span > 1 ? { gridColumn: `span ${span}` } : undefined;
 }
-function assetUrl(url) { return /^(https?:|data:)/i.test(url) ? url : `http://127.0.0.1:8000${url}`; }
+function assetUrl(url) { return url; }
 debugger; /* PartiallyEnd: #3632/scriptSetup.vue */
 const __VLS_ctx = {};
 let __VLS_components;
