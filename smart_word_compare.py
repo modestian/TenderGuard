@@ -8,6 +8,8 @@ from io import BytesIO
 
 CN_DIGITS = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
 TITLE_RE = re.compile(r'^([一二三四五六七八九十]+)、\s*(.+)$')
+NUM_TITLE_RE = re.compile(r'^(\d+)[.．、]\s*(.+)$')
+PART_DIVIDER_RE = re.compile(r'^第[一二三四五六七八九十]+(?:部分|分册|篇)')
 CHAPTER_RE = re.compile(r'^第([一二三四五六七八九十百]+)章')
 FORMAT_CHAPTER_RE = re.compile(r'^第[一二三四五六七八九十百]+章.*(投标|响应|应答)?文件格式')
 BRACKET_RE = re.compile(r'【[^】]{0,160}】')
@@ -279,6 +281,34 @@ def is_guidance(text):
     return n.startswith('编制要求') or n.startswith('注：') or n.startswith('注:') or '此部分内容建议' in n
 
 
+def _is_usable_heading(text):
+    s = clean_text(text)
+    if not s or '\t' in s or len(s) > 48:
+        return False
+    if any(ch in s for ch in '。；'):
+        return False
+    if s.endswith(('：', ':')):
+        return False
+    if PART_DIVIDER_RE.match(s):
+        return False
+    if re.match(r'^格式\s*[：:]', s):
+        return False
+    if re.match(r'^[（(]\d+[）)]', s):
+        return False
+    return True
+
+
+def _heading_ord(text):
+    s = clean_text(text)
+    m = TITLE_RE.match(s)
+    if m and cn_to_int(m.group(1)) > 0:
+        return cn_to_int(m.group(1))
+    m = NUM_TITLE_RE.match(s)
+    if m:
+        return int(m.group(1))
+    return 0
+
+
 def is_title_candidate(text):
     s = clean_text(text)
     if '\t' in s or len(s) > 40:
@@ -288,14 +318,35 @@ def is_title_candidate(text):
         return False
     if any(ch in s for ch in '。；'):
         return False
+    if s.endswith(('：', ':')):
+        return False
     return cn_to_int(m.group(1)) > 0
 
 
 def main_title(title):
     s = clean_text(title)
     s = TITLE_RE.sub(r'\2', s)
+    s = re.sub(r'^\d+[.．、]\s*', '', s)
     s = re.sub(r'[（(][^（）()]*[）)]\s*$', '', s)
     return normalize(s)
+
+
+SECTION_TITLE_ALIASES = {
+    '技术条款偏离表': {'技术条款应答', '技术应答', '技术偏离表'},
+    '技术建议书': {'技术方案', '技术方案书', '技术建议'},
+    '技术评审索引表': {'技术评审索引', '技术评分索引表'},
+    '商务条款偏离表': {'商务条款应答', '商务应答', '商务偏离表'},
+    '商务评审索引表': {'商务评审索引', '商务评分索引表'},
+}
+
+
+def titles_compatible(a, b):
+    if a == b:
+        return True
+    for key, aliases in SECTION_TITLE_ALIASES.items():
+        if (a == key and b in aliases) or (b == key and a in aliases):
+            return True
+    return False
 
 
 def _resolve(value, fallback):
@@ -326,8 +377,20 @@ def paragraph_signature(p, normal_style):
 
 def _element_image_rids(element):
     rids = []
+    mc_fallback = '{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback'
+
+    def in_compat_fallback(node):
+        parent = node.getparent()
+        while parent is not None:
+            if parent.tag == mc_fallback:
+                return True
+            parent = parent.getparent()
+        return False
+
     try:
         for blip in element.findall('.//' + qn('a:blip')):
+            if in_compat_fallback(blip):
+                continue
             rid = blip.get(qn('r:embed'))
             if rid and rid not in rids:
                 rids.append(rid)
@@ -335,13 +398,14 @@ def _element_image_rids(element):
         pass
     try:
         for im in element.findall('.//' + qn('v:imagedata')):
+            if in_compat_fallback(im):
+                continue
             rid = im.get(qn('r:id'))
             if rid and rid not in rids:
                 rids.append(rid)
     except Exception:
         pass
     return rids
-
 
 def _image_url_for_rid(doc, rid, ctx):
     if not ctx:
@@ -484,10 +548,103 @@ def find_format_chapter(blocks):
 
 
 def _candidate_sections(blocks, start, end):
+    styled = []
+    for i in range(start + 1, end):
+        b = blocks[i]
+        if b['kind'] != 'paragraph':
+            continue
+        style = (b.get('style') or '').lower()
+        if style.startswith('toc'):
+            continue
+        text = clean_text(b.get('text', ''))
+        if not _is_usable_heading(text):
+            continue
+        if style == 'title' or style == 'heading 1' or style.startswith('heading 1'):
+            styled.append((i, text))
+    if len(styled) >= 2:
+        seq = 0
+        entries = []
+        for i, text in styled:
+            num = _heading_ord(text)
+            if num:
+                seq = num
+            else:
+                seq += 1
+            entries.append({'idx': i, 'ord': seq, 'title': text,
+                            'num': str(seq), '_explicit': bool(num)})
+        # Fill single missing numbered headings that lost their heading style (e.g. "27.部署方案" in Normal style).
+        filled = []
+        for k, item in enumerate(entries):
+            filled.append(item)
+            if k + 1 >= len(entries):
+                continue
+            nxt = entries[k + 1]
+            if not (item['_explicit'] and nxt['_explicit']) or nxt['ord'] <= item['ord'] + 1:
+                continue
+            missing = list(range(item['ord'] + 1, nxt['ord']))
+            for j in range(item['idx'] + 1, nxt['idx']):
+                b = blocks[j]
+                if b['kind'] != 'paragraph':
+                    continue
+                if (b.get('style') or '').lower().startswith('toc'):
+                    continue
+                text2 = clean_text(b.get('text', ''))
+                if not _is_usable_heading(text2) or not NUM_TITLE_RE.match(text2):
+                    continue
+                num2 = _heading_ord(text2)
+                if missing and num2 == missing[0]:
+                    filled.append({'idx': j, 'ord': num2, 'title': text2,
+                                   'num': str(num2), '_explicit': True})
+                    missing.pop(0)
+                    if not missing:
+                        break
+        for e in filled:
+            e.pop('_explicit', None)
+            e['_ordered'] = True
+        return filled
+    toc_cands = []
+    toc_last = -1
+    for i in range(start + 1, end):
+        b = blocks[i]
+        if b['kind'] != 'paragraph':
+            continue
+        if not (b.get('style') or '').lower().startswith('toc'):
+            continue
+        if is_title_candidate(b['text']):
+            ctext = clean_text(b['text'])
+            m = TITLE_RE.match(ctext)
+            toc_cands.append({'idx': i, 'ord': cn_to_int(m.group(1)), 'title': ctext, 'num': m.group(1)})
+            toc_last = i
+    if len(toc_cands) >= 3:
+        mapped = []
+        cursor = toc_last + 1
+        for item in toc_cands:
+            target = normalize(TITLE_RE.sub(r'\2', clean_text(item['title'])))
+            found = None
+            for j in range(cursor, end):
+                b = blocks[j]
+                if b['kind'] != 'paragraph':
+                    continue
+                if (b.get('style') or '').lower().startswith('toc'):
+                    continue
+                if normalize(b.get('text', '')) == target:
+                    found = j
+                    break
+            if found is None:
+                continue
+            mapped.append({'idx': found, 'ord': item['ord'], 'num': item['num'],
+                           'title': clean_text(blocks[found]['text']), '_ordered': True})
+            cursor = found + 1
+        if len(mapped) >= max(2, int(len(toc_cands) * 0.8)):
+            return mapped
     cands = []
     for i in range(start + 1, end):
         b = blocks[i]
-        if b['kind'] == 'paragraph' and is_title_candidate(b['text']):
+        if b['kind'] != 'paragraph':
+            continue
+        if (b.get('style') or '').lower().startswith('toc'):
+            continue
+        if is_title_candidate(b['text']):
             m = TITLE_RE.match(clean_text(b['text']))
             cands.append({'idx': i, 'ord': cn_to_int(m.group(1)), 'title': clean_text(b['text']), 'num': m.group(1)})
     return cands
@@ -508,6 +665,17 @@ def extract_template_sections(blocks, chap):
     cands = _candidate_sections(blocks, start, end)
     if not cands:
         return []
+    if all(c.get('_ordered') for c in cands):
+        sections = []
+        for k, item in enumerate(cands):
+            sections.append({
+                'ord': item['ord'],
+                'num': item['num'],
+                'title': item['title'],
+                'start': item['idx'],
+                'end': cands[k + 1]['idx'] if k + 1 < len(cands) else end,
+            })
+        return sections
     section_entries = []
     # 1) If the chapter starts with a TOC list (consecutive numbered titles with no body between),
     #    use those titles to locate the real body headings later in the chapter.
@@ -569,16 +737,43 @@ def extract_template_sections(blocks, chap):
 
 
 def extract_bid_sections(blocks, template_sections):
-    h1 = []
+    entries = []
+    heading = []
     for i, b in enumerate(blocks):
-        if b['kind'] == 'paragraph' and 'Heading 1' in (b.get('style') or '') and is_title_candidate(b['text']):
-            m = TITLE_RE.match(clean_text(b['text']))
-            h1.append({'idx': i, 'ord': cn_to_int(m.group(1)), 'title': clean_text(b['text']), 'num': m.group(1)})
-    entries = h1 if len(h1) >= 2 else []
+        if b['kind'] != 'paragraph':
+            continue
+        style = (b.get('style') or '').lower().replace('标题', 'heading ').strip()
+        if style.startswith('toc'):
+            continue
+        if style in ('heading 1', 'heading1'):
+            text = clean_text(b.get('text', ''))
+            if not _is_usable_heading(text):
+                continue
+            num = _heading_ord(text)
+            heading.append({'idx': i, 'ord': num, 'title': text,
+                            'num': str(num) if num else '', '_explicit': bool(num)})
+    if len(heading) >= 2:
+        seq = 0
+        for item in heading:
+            if item.pop('_explicit'):
+                seq = item['ord']
+            else:
+                seq += 1
+                item['ord'] = seq
+                item['num'] = str(seq)
+        entries = heading
     if not entries:
-        cands = [{'idx': i, 'ord': cn_to_int(TITLE_RE.match(clean_text(b['text'])).group(1)),
-                  'title': clean_text(b['text']), 'num': TITLE_RE.match(clean_text(b['text'])).group(1)}
-                 for i, b in enumerate(blocks) if b['kind'] == 'paragraph' and is_title_candidate(b['text'])]
+        cands = []
+        for i, b in enumerate(blocks):
+            if b['kind'] != 'paragraph':
+                continue
+            if (b.get('style') or '').lower().startswith('toc'):
+                continue
+            if not is_title_candidate(b['text']):
+                continue
+            ctext = clean_text(b['text'])
+            m = TITLE_RE.match(ctext)
+            cands.append({'idx': i, 'ord': cn_to_int(m.group(1)), 'title': ctext, 'num': m.group(1)})
         groups = []
         cur = []
         for c in cands:
@@ -594,6 +789,32 @@ def extract_bid_sections(blocks, template_sections):
         groups = [g for g in groups if len(g) >= 2]
         if groups:
             entries = max(groups, key=lambda g: len(g))
+    if entries:
+        first_idx = min(e['idx'] for e in entries)
+        existing = {normalize(e['title']) for e in entries}
+        t_lookup = {}
+        for ts in template_sections:
+            t_lookup.setdefault(normalize(ts['title']), ts)
+            t_lookup.setdefault(main_title(ts['title']), ts)
+        leading = []
+        for i in range(first_idx):
+            b = blocks[i]
+            if b['kind'] != 'paragraph':
+                continue
+            if (b.get('style') or '').lower().startswith('toc'):
+                continue
+            text = clean_text(b.get('text', ''))
+            if not text:
+                continue
+            hit = t_lookup.get(normalize(text)) or t_lookup.get(main_title(text))
+            if not hit or normalize(hit['title']) in existing:
+                continue
+            num = _heading_ord(text) or hit.get('ord') or 0
+            leading.append({'idx': i, 'ord': num, 'title': text,
+                            'num': str(num) if num else ''})
+            existing.add(normalize(hit['title']))
+        if leading:
+            entries = sorted(leading + entries, key=lambda e: e['idx'])
     sections = []
     for k, item in enumerate(entries):
         s_start = item['idx']
@@ -743,6 +964,13 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 'message': f'章节标题括号内容已调整："{t_title}" → "{b_title}"，请确认是否为允许的选择项填写。',
             })
             add_row(rows, 'pair', t=t_title, b=b_title, status='filled', note='标题选择项调整')
+        elif titles_compatible(t_main, b_main):
+            findings.append({
+                'severity': 'manual_review',
+                'rule_id': 'SECTION_TITLE_OPTION_CHANGED',
+                'message': f'章节标题表述与模板不同："{t_title}" → "{b_title}"，已按对应章节匹配，请确认是否为允许的标题调整。',
+            })
+            add_row(rows, 'pair', t=t_title, b=b_title, status='filled', note='标题表述调整')
         else:
             findings.append({
                 'severity': 'critical',
@@ -1085,6 +1313,63 @@ def match_bid_section(t_sec, bid_sections, used):
     return None
 
 
+def match_sections_global(t_sections, b_sections):
+    mapping = {}
+    used = set()
+    bid_by_key = {}
+    for bi, b in enumerate(b_sections):
+        bid_by_key.setdefault(main_title(b['title']), []).append(bi)
+    for ti, t in enumerate(t_sections):
+        key = main_title(t['title'])
+        if not key:
+            continue
+        for bi in bid_by_key.get(key, []):
+            if bi not in used:
+                mapping[ti] = bi
+                used.add(bi)
+                break
+    for ti, t in enumerate(t_sections):
+        if ti in mapping:
+            continue
+        t_main = main_title(t['title'])
+        if not t_main:
+            continue
+        for bi, b in enumerate(b_sections):
+            if bi in used:
+                continue
+            if titles_compatible(t_main, main_title(b['title'])):
+                mapping[ti] = bi
+                used.add(bi)
+                break
+    while True:
+        best = None
+        for ti, t in enumerate(t_sections):
+            if ti in mapping:
+                continue
+            t_main = main_title(t['title'])
+            if not t_main:
+                continue
+            for bi, b in enumerate(b_sections):
+                if bi in used:
+                    continue
+                b_main = main_title(b['title'])
+                if not b_main:
+                    continue
+                if t_main in b_main or b_main in t_main:
+                    score = 0.9
+                else:
+                    score = difflib.SequenceMatcher(None, t_main, b_main).ratio()
+                if t.get('ord') and t.get('ord') == b.get('ord'):
+                    score += 0.05
+                if best is None or score > best[0]:
+                    best = (score, ti, bi)
+        if best is None or best[0] < 0.72:
+            break
+        _, ti, bi = best
+        mapping[ti] = bi
+        used.add(bi)
+    return mapping
+
 def _title_key(text):
     s = main_title(text)
     return re.sub(r'[【】\[\]（）()]', '', s)
@@ -1136,7 +1421,8 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
     if not t_sections:
         raise ValueError('已定位到格式章节，但未能自动拆分出章节条目')
     b_sections = extract_bid_sections(b_blocks, t_sections)
-    used_b = set()
+    section_matches = match_sections_global(t_sections, b_sections)
+    used_b = set(section_matches.values())
     sections = []
     findings_all = []
     bid_preview_ranges = []
@@ -1146,7 +1432,7 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
     filled_sections = 0
     fill_total = 0
     for idx, t_sec in enumerate(t_sections):
-        b_idx = match_bid_section(t_sec, b_sections, used_b)
+        b_idx = section_matches.get(idx)
         sec_id = f'sec-{idx + 1:02d}'
         if b_idx is None:
             res = build_missing_section(t_blocks, t_sec)
@@ -1154,7 +1440,6 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
             title = t_sec['title']
             bid_title = ''
         else:
-            used_b.add(b_idx)
             b_sec = b_sections[b_idx]
             bid_preview_ranges.append([b_sec['start'], b_sec['end']])
             res = compare_matched_section(t_blocks, b_blocks, t_sec, b_sec)

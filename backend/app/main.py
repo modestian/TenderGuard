@@ -14,7 +14,7 @@ UPLOADS.mkdir(parents=True,exist_ok=True); JOBS.mkdir(parents=True,exist_ok=True
 app=FastAPI(title="Tender Integrity Workbench",version="13.0.0")
 app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173","http://127.0.0.1:5173"],allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
 LOCK=threading.Lock()
-MAX_FILE=100*1024*1024
+MAX_FILE=300*1024*1024
 ALLOWED={".docx",".xlsx",".json"}
 
 def read_state(job_id):
@@ -38,7 +38,7 @@ async def save_upload(upload, destination):
             size+=len(chunk)
             if size>MAX_FILE:
                 out.close(); destination.unlink(missing_ok=True)
-                raise HTTPException(413,"单个文件不能超过100MB")
+                raise HTTPException(413,"单个文件不能超过300MB")
             out.write(chunk)
     if size==0:
         destination.unlink(missing_ok=True)
