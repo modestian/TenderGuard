@@ -3,7 +3,7 @@ from docx import Document
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.oxml.ns import qn
-import re, difflib, html, time, mimetypes, base64
+import re, difflib, html, time, base64
 from io import BytesIO
 
 CN_DIGITS = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
@@ -1661,30 +1661,6 @@ def build_missing_section(t_blocks, t_sec):
     }
 
 
-def match_bid_section(t_sec, bid_sections, used):
-    t_main = main_title(t_sec['title'])
-    best = None
-    best_score = 0.0
-    for idx, b in enumerate(bid_sections):
-        if idx in used:
-            continue
-        b_main = main_title(b['title'])
-        score = 0.0
-        if b_main == t_main:
-            score += 2.0
-        elif t_main and (t_main in b_main or b_main in t_main):
-            score += 0.8
-        else:
-            score += difflib.SequenceMatcher(None, t_main, b_main).ratio()
-        if t_sec['ord'] == b['ord']:
-            score += 1.0
-        if score > best_score:
-            best_score, best = score, idx
-    if best is not None and best_score >= 1.2:
-        return best
-    return None
-
-
 def match_sections_global(t_sections, b_sections):
     mapping = {}
     used = set()
@@ -1948,113 +1924,6 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
         'sections': sections,
         'findings': findings_all,
     }
-
-
-def _preview_css():
-    return """
-*{box-sizing:border-box}
-body{margin:0;padding:18px 22px 40px;background:#fff;color:#1f2a33;font-family:'Microsoft YaHei','SimSun',Arial,sans-serif;font-size:13px;line-height:1.75}
-p{margin:0 0 7px;white-space:pre-wrap;overflow-wrap:anywhere}
-p.heading1{font-size:17px;font-weight:700;color:#163b57;margin:18px 0 10px;padding:6px 10px;background:#eef5fa;border-left:4px solid #2d6f99;border-radius:0 6px 6px 0}
-p.heading{font-size:15px;font-weight:700;color:#1d4562;margin:14px 0 8px}
-p.center{text-align:center}
-p.right{text-align:right}
-p.img-p{margin:8px 0}
-img{max-width:100%;height:auto;display:block;margin:4px 0;border:1px solid #e5ebef;border-radius:3px}
-table{border-collapse:collapse;width:100%;margin:8px 0 14px;font-size:12px}
-td{border:1px solid #bccbd7;padding:4px 6px;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}
-tr:first-child td{background:#f2f7fa;font-weight:600}
-"""
-
-
-def build_docx_preview(docx_path, assets_dir, asset_prefix, ranges=None):
-    doc = Document(str(docx_path))
-    assets_dir.mkdir(parents=True, exist_ok=True)
-    cache = {}
-    range_list = [(int(a), int(b)) for a, b in (ranges or [])]
-
-    def in_range(idx):
-        if not range_list:
-            return True
-        return any(a <= idx < b for a, b in range_list)
-
-    def image_tags(element):
-        rids = []
-        try:
-            for blip in element.findall('.//' + qn('a:blip')):
-                rid = blip.get(qn('r:embed'))
-                if rid:
-                    rids.append(rid)
-        except Exception:
-            pass
-        try:
-            for im in element.findall('.//' + qn('v:imagedata')):
-                rid = im.get(qn('r:id'))
-                if rid:
-                    rids.append(rid)
-        except Exception:
-            pass
-        out = []
-        for rid in rids:
-            part = doc.part.related_parts.get(rid)
-            if part is None:
-                continue
-            if rid not in cache:
-                ctype = getattr(part, 'content_type', '') or ''
-                ext = mimetypes.guess_extension(ctype) or ''
-                if not ext:
-                    ext = Path(str(getattr(part, 'partname', ''))).suffix
-                if not ext:
-                    ext = '.png'
-                name = f'img_{len(cache) + 1:03d}{ext}'
-                try:
-                    (assets_dir / name).write_bytes(part.blob)
-                except Exception:
-                    continue
-                cache[rid] = f'{asset_prefix}/{name}'
-            out.append(f'<img src="{html.escape(cache[rid])}" alt="image"/>')
-        return ''.join(out)
-
-    parts = []
-    children = [c for c in doc.element.body.iterchildren() if c.tag in (qn('w:p'), qn('w:tbl'))]
-    for block_idx, child in enumerate(children):
-        if not in_range(block_idx):
-            continue
-        if child.tag == qn('w:p'):
-            p = Paragraph(child, doc)
-            raw = (p.text or '').replace('\u200b', '').strip('\n')
-            imgs = image_tags(child)
-            if not raw.strip() and not imgs:
-                continue
-            classes = []
-            style = p.style.name if p.style else ''
-            if style.lower().startswith('heading') or '标题' in style:
-                classes.append('heading1' if style.endswith('1') or '1' in style else 'heading')
-            if p.alignment is not None:
-                al = str(p.alignment).lower()
-                if 'center' in al:
-                    classes.append('center')
-                elif 'right' in al:
-                    classes.append('right')
-            if raw.strip():
-                content = html.escape(raw).replace('\n', '<br>')
-                parts.append(f'<p class="{" ".join(classes)}">{content}</p>')
-            if imgs:
-                parts.append(f'<p class="img-p">{imgs}</p>')
-        elif child.tag == qn('w:tbl'):
-            t = Table(child, doc)
-            rows_html = []
-            for row in t.rows:
-                cells = []
-                for cell in row.cells:
-                    texts = [(p.text or '').replace('\u200b', '').strip() for p in cell.paragraphs]
-                    ctext = '\n'.join(x for x in texts if x)
-                    cimgs = image_tags(cell._tc)
-                    content = html.escape(ctext).replace('\n', '<br>')
-                    cells.append(f'<td>{content}{cimgs}</td>')
-                rows_html.append('<tr>' + ''.join(cells) + '</tr>')
-            parts.append('<table>' + ''.join(rows_html) + '</table>')
-    return f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>{_preview_css()}</style></head><body>{"".join(parts)}</body></html>'
 
 
 def _badge_class(sev):

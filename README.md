@@ -1,8 +1,8 @@
 # Tender Integrity Workbench（投标文件完整性检测工作台 · 本地运行包）
 
-本项目用于对招标文件模板与投标候选文件进行完整性差异检测。当前包含 Word（DOCX）和 Excel（XLSX）检测能力、授权规则编译、候选文件检测、任务状态与报告接口。
+本项目用于对招标文件模板与投标候选文件进行完整性差异检测。当前包含 Word（DOCX）和 Excel（XLSX）一键智能检测、章节/工作表对照、风险清单与报告接口。
 
-> 当前定位：内部测试 / 试运行工具。检测结果只覆盖已配置规则和已实现的文档对象；不能替代人工审查，也不能保证投标合规或自动判断是否废标。
+> 当前定位：内部测试 / 试运行工具。检测结果只覆盖已实现的文档对象和规则；不能替代人工审查，也不能保证投标合规或自动判断是否废标。
 
 ## 1. 环境要求
 
@@ -10,7 +10,6 @@
 - Python 3.10 或更高版本（建议 Python 3.11/3.12）
 - Node.js 18 或更高版本（建议 Node.js 20 LTS）
 - npm
-- Word 页面视觉对比：建议安装 LibreOffice，并确保 `soffice` 或 `libreoffice` 命令可用
 - 首次安装 Python / npm 依赖需要网络
 
 ## 2. 项目目录
@@ -25,19 +24,13 @@ tender-integrity-workbench/
 ├── frontend/                # Vue 3 + Vite 页面
 │   ├── src/
 │   └── package.json
-├── 材料/
-│   ├── excel/               # Excel 检测引擎、Manifest 和测试样例
-│   ├── word/                # Word 检测引擎、渲染比较和测试样例
-│   └── 格式投标文件参考/     # 真实招标/投标参考材料
-├── tests/                   # 测试脚本（fixtures/ 为 Manifest 校验夹具）
+├── 材料/                    # 本地招标/投标参考材料（不纳入版本控制）
+├── tests/                   # 智能检测测试脚本
 ├── docs/history/            # 历史版本测试报告与试点记录
 ├── start_backend.*          # 后端启动脚本
 ├── start_frontend.*         # 前端启动脚本
-├── batch_runner.py          # 投标包批量检测与报告聚合
-├── unified_engine.py        # Word / Excel 统一检测入口
 ├── smart_word_compare.py    # Word 招标文件 ↔ 我方投标文件一键智能比对引擎
 ├── smart_excel_compare.py   # Excel 招标模板 ↔ 我方工作簿一键智能比对引擎
-├── compiler_v16.py          # Excel 多工作表规则编译器
 └── README.md
 ```
 
@@ -111,8 +104,6 @@ npm run dev
 - Word 表格对首格标为“示例”的行不强制保留。固定文字不能任意增删，明确的占位符、下划线或末尾冒号允许填写。姓名等短标签后增加冒号和值会提示人工复核。可见单元格数量相同时按顺序比对，合并范围及表格结构变化单独提示。
 - Excel 对固定数值按读取到的十进制值比较，区分布尔值和数值。固定公式检查公式类型与原文，不计算公式结果。等价的公式改写也会被提示。隐藏行列、移除显式尺寸或格式会触发检查。默认行高变化按实际有内容的模板行汇总复核。
 
-> 旧版 `/api/templates/...` 手动规则编译接口仍保留，可通过 `http://127.0.0.1:8000/docs` 调用；前端已统一为一键智能检测。
-
 ## 6. API / 服务地址
 
 - 前端：`http://localhost:5173`
@@ -123,24 +114,9 @@ npm run dev
 
 在项目根目录执行：
 ```bash
-python tests/test_visual_and_objects.py
-python tests/test_api_word_multi_authorization.py
-python tests/test_api_word_tables.py
-python tests/test_api_word_flow.py
-python tests/test_excel_engine_accuracy.py
 python tests/test_smart_excel_compare.py
 python tests/test_smart_word_tables.py
 python tests/test_smart_regressions.py
-python tests/test_compiler_multi_sheet.py
-python tests/test_api_excel_compile.py
-python tests/test_api_excel_e2e.py
-python tests/test_workbench.py
-python tests/test_batch_runner.py
-```
-
-真实报价表试点脚本（需要自行提供原始 / 候选文件）：
-```bash
-python tests/real_quote_pilot.py --original "/path/报价表-格式.xlsx" --candidate "/path/报价表-最终.xlsx" --output real_quote_pilot_report.json
 ```
 
 真实招标文件验收请使用脱敏副本，并保留原件只读备份。
@@ -154,8 +130,7 @@ python tests/real_quote_pilot.py --original "/path/报价表-格式.xlsx" --cand
 
 ## 9. 已知限制
 
-- 前端生产构建尚未在本交付环境完成验证；本地安装依赖后可执行 `cd frontend && npm run build`。
-- Word 页面渲染依赖 LibreOffice，与 Microsoft Word / WPS 的分页、字体、域更新可能不同。
+- 前端生产构建可在本地执行 `cd frontend && npm run build` 验证。
 - Word 文本框、脚注、尾注、修订、SmartArt、OLE 等复杂 OOXML 对象仍需专项验收。
 - Excel 宏、ActiveX、复杂数据透视表、外部链接和部分嵌入对象仍需专项验收。
 - 不应仅凭系统“无严重风险”结果自动提交投标文件；正式提交前必须人工复核。
