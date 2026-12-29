@@ -293,18 +293,40 @@ def pixel_diff(a, b, findings, add, sheet=False):
             "请核对图片、位置或签章外观" if graphic else "请核对线条、样式或遮挡", [rect], [rect])
 
 
-def compare_pages(paths, names, prefix):
+def compare_pages(paths, names, prefix, progress=None):
     sections, findings = [], []
+
+    def notify(fraction, message):
+        if progress is not None:
+            try:
+                progress(max(0.0, min(1.0, fraction)), message)
+            except Exception:
+                pass
+
+    notify(0.0, "正在读取并分析渲染页面…")
     with _pdf_lock, ExitStack() as stack:
         docs = [stack.enter_context(pymupdf.open(path)) for path in paths]
-        pages = []
         for index, doc in enumerate(docs):
             if not len(doc):
                 raise ValueError(f"{names[index]} 没有可渲染页面")
-            pages.append([describe(page, index) for page in doc])
+        total_pages = sum(len(doc) for doc in docs)
+        pages, described = [], 0
+        for index, doc in enumerate(docs):
+            current = []
+            for page in doc:
+                current.append(describe(page, index))
+                described += 1
+                notify(0.22*described/total_pages, f"正在分析页面内容（{described}/{total_pages} 页）")
+            pages.append(current)
         left = pages[0]
         right = [page for volume in pages[1:] for page in volume]
-        for number, (a, b, score) in enumerate(pair_pages(left, right), 1):
+        notify(0.25, "正在匹配模板页与投标页…")
+        groups = list(pair_pages(left, right))
+        total_groups = len(groups)
+        notify(0.30, f"页面匹配完成，共 {total_groups} 组，正在比对差异…")
+        for number, (a, b, score) in enumerate(groups, 1):
+            notify(0.30 + 0.69*(number-1)/max(1, total_groups),
+                   f"正在比对第 {number}/{total_groups} 组页面（模板 {a.number if a else '—'} ↔ 投标 {b.number if b else '—'}）…")
             section = dict(id=number, left=a.descriptor(names, prefix) if a else None,
                            right=b.descriptor(names, prefix) if b else None,
                            score=round(score*100) if a and b else None)
@@ -329,6 +351,7 @@ def compare_pages(paths, names, prefix):
                 add("extra", "投标页未与模板配对，请核对新增或跨页内容", [], [])
             section["count"] = len(findings)-start
             sections.append(section)
+    notify(1.0, "页面差异比对完成")
     review = sum(f["severity"] == "manual_review" for f in findings)
     summary = dict(template_pages=len(left), bid_pages=len(right),
                    paired=sum(s["score"] is not None for s in sections),

@@ -62,6 +62,18 @@ main{padding-top:22px}
 .smart-buttons .el-button--large{min-width:146px;font-size:15px}
 .smart-buttons .el-button--primary.is-disabled{background:#dce6f8;border-color:#dce6f8;color:#516d9d}
 .smart-loading{padding:0 28px 20px;color:var(--blue)}
+.smart-progress-info{display:flex;align-items:center;gap:10px;font-size:13px;line-height:1.6}
+.smart-progress-info span{flex:1;min-width:0;overflow-wrap:anywhere}
+.smart-progress-info b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.smart-progress-info small{color:var(--text-3);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.smart-progress-bar{position:relative;height:8px;margin-top:8px;border-radius:999px;background:#e4ebf5;overflow:hidden}
+.smart-progress-bar i{position:relative;display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#2861ba,#4c8ee8);transition:width .4s ease;overflow:hidden}
+.smart-progress-bar i::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 10%,rgba(255,255,255,.5) 50%,transparent 90%);animation:progress-shimmer 1.6s linear infinite}
+.smart-progress-bar.indeterminate i{width:35%!important;animation:progress-slide 1.35s ease-in-out infinite}
+.smart-progress-bar.indeterminate i::after{display:none}
+.smart-progress-note{margin:6px 0 0;font-size:12px;line-height:1.5;color:var(--text-3)}
+@keyframes progress-shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes progress-slide{0%{margin-left:-38%}100%{margin-left:100%}}
 .volumes{margin:0 clamp(16px,3vw,28px) 20px;font-size:13px}
 .volumes>div{display:flex;align-items:center;gap:12px;padding:8px 0}
 .volumes>div+div{border-top:1px solid var(--border)}

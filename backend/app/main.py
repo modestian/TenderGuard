@@ -23,7 +23,19 @@ def read_state(job_id):
 
 def write_state(job_id,state):
     p=JOBS/job_id/"state.json"
-    p.write_text(json.dumps(state,ensure_ascii=False,indent=2),encoding="utf-8")
+    tmp=p.with_name("state.json.tmp")
+    tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2),encoding="utf-8")
+    tmp.replace(p)
+
+
+def report_progress(job_id,progress,message,stage):
+    try:
+        state=read_state(job_id)
+        state.update(status="running",stage=stage,progress=max(0,min(99,int(round(progress)))),
+                     message=message,updated_at=time.time())
+        write_state(job_id,state)
+    except Exception:
+        pass
 
 async def save_upload(upload, destination):
     suffix=Path(upload.filename or "").suffix.lower()
@@ -54,6 +66,30 @@ def validate_job_id(job_id:str):
         raise HTTPException(400,"任务 ID 格式无效")
 
 
+@app.post("/api/smart/jobs")
+def create_smart_job():
+    return {"job_id": uuid.uuid4().hex[:12]}
+
+
+@app.get("/api/smart/jobs/{job_id}")
+def get_smart_job(job_id:str):
+    validate_job_id(job_id)
+    state=read_state(job_id)
+    started=state.get("started_at") or state.get("created_at") or time.time()
+    finished=state.get("finished_at")
+    end=finished if finished and state.get("status") in ("completed","failed") else time.time()
+    return {
+        "job_id": state.get("job_id",job_id),
+        "status": state.get("status","running"),
+        "stage": state.get("stage",""),
+        "progress": state.get("progress",0),
+        "message": state.get("message",""),
+        "elapsed_seconds": round(max(0.0,end-started),1),
+        "updated_at": state.get("updated_at") or state.get("created_at"),
+        "error": state.get("error"),
+    }
+
+
 @app.get("/api/tools/libreoffice/status")
 def get_libreoffice_status():
     status = libreoffice_status()
@@ -79,11 +115,18 @@ def compare_documents(job_id, sources, filenames, trial):
         from smart_excel_compare import analyze_excel_pair, render_html
 
     assets = (folder/"align_assets", f"/api/smart/asset/{job_id}")
+    structure_start, structure_end = 10, (28 if trial else 98)
+
+    def structure_progress(fraction, message):
+        fraction = max(0.0, min(1.0, fraction))
+        report_progress(job_id, structure_start + (structure_end-structure_start)*fraction, message, "structure")
+
+    report_progress(job_id, structure_start, "正在解析并比对原始文件…", "structure")
     try:
         if word:
-            original = analyze_volumes(sources[0], sources[1:], *assets, filenames[1:])
+            original = analyze_volumes(sources[0], sources[1:], *assets, filenames[1:], progress=structure_progress)
         else:
-            original = analyze_excel_pair(*sources, *assets)
+            original = analyze_excel_pair(*sources, *assets, progress=structure_progress)
             original["bid_file"] = filenames[1]
         original["tender_file"] = filenames[0]
     except ValueError as exc:
@@ -98,12 +141,23 @@ def compare_documents(job_id, sources, filenames, trial):
         try:
             from . import page_compare
             paths = []
-            for source, name in zip(sources, filenames):
+            total = len(sources)
+            for index, (source, name) in enumerate(zip(sources, filenames), 1):
+                report_progress(job_id, 28 + 40*(index-1)/total,
+                                f"正在调用 LibreOffice 渲染第 {index}/{total} 份文件：{name}（单份最长约 180 秒）", "render")
                 try:
                     paths.append(render_pdf(source, target))
                 except LibreOfficeError as exc:
                     raise ValueError(f"{name} 渲染失败：{exc}") from exc
-            report = page_compare.compare_pages(paths, filenames, f"/api/smart/page/{job_id}")
+                report_progress(job_id, 28 + 40*index/total,
+                                f"已完成 LibreOffice 渲染（{index}/{total}）", "render")
+
+            def page_progress(fraction, message):
+                fraction = max(0.0, min(1.0, fraction))
+                report_progress(job_id, 68 + 30*fraction, message, "compare")
+
+            report_progress(job_id, 68, "开始页面配对与差异标注…", "compare")
+            report = page_compare.compare_pages(paths, filenames, f"/api/smart/page/{job_id}", progress=page_progress)
             save_report(target, report, page_compare.render_html)
             visual = report
             original["trial"] = {"mode":"visual", "summary":report["summary"]}
@@ -111,6 +165,7 @@ def compare_documents(job_id, sources, filenames, trial):
             if "error" in original:
                 raise ValueError(f"结构检测失败：{original['error']}。页面对照失败：{exc}") from exc
             original["trial"] = {"mode":"visual", "error":str(exc) or "页面对照失败"}
+    report_progress(job_id, 98, "正在生成检测报告…", "report")
     if "error" in original:
         from html import escape
         def render_unavailable(result):
@@ -139,7 +194,7 @@ def get_page(job_id:str, document:int, number:int):
 
 
 @app.post("/api/smart/word-detect")
-async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[UploadFile]=File(...), trial:bool=Form(False)):
+async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[UploadFile]=File(...), trial:bool=Form(False), job_id:str=Form("")):
     if Path(tender_file.filename or "").suffix.lower() != ".docx":
         raise HTTPException(400,"招标文件必须为 DOCX")
     if not bid_file or any(Path(f.filename or "").suffix.lower() != ".docx" for f in bid_file):
@@ -147,27 +202,34 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
     names=[Path(f.filename.replace("\\","/")).name for f in bid_file]
     if len(set(names))!=len(names):
         raise HTTPException(400,"投标分册存在同名文件，请重命名后再上传")
-    job_id=uuid.uuid4().hex[:12]
+    job_id=job_id.strip() or uuid.uuid4().hex[:12]
+    validate_job_id(job_id)
     folder=JOBS/job_id
+    if folder.exists():
+        raise HTTPException(409,"任务 ID 已存在，请重试")
     folder.mkdir(parents=True,exist_ok=False)
+    started=time.time()
     try:
         tender_path=folder/"tender.docx"
         paths=[folder/("bid.docx" if i==0 else f"bid_{i+1}.docx") for i in range(len(names))]
-        await save_upload(tender_file,tender_path)
-        for upload,path in zip(bid_file,paths):
-            await save_upload(upload,path)
-        write_state(job_id,{"job_id":job_id,"status":"running","progress":20,
-            "message":"正在自动定位招标文件格式章节并比对","files":1+len(paths),
+        write_state(job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
+            "message":"正在上传文件…","files":1+len(paths),
             "tender_file":tender_file.filename,"bid_file":"、".join(names),"bid_files":names,
-            "created_at":time.time()})
+            "started_at":started,"updated_at":started,"created_at":started})
+        await save_upload(tender_file,tender_path)
+        for index,(upload,path) in enumerate(zip(bid_file,paths),1):
+            report_progress(job_id,4+6*index/len(paths),f"正在上传投标分册（{index}/{len(paths)}）…","uploading")
+            await save_upload(upload,path)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, *paths], [tender_file.filename, *names], trial)
-        write_state(job_id,{"job_id":job_id,"status":"completed","progress":100,
+        finished=time.time()
+        write_state(job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
             "tender_file":tender_file.filename,
-            "bid_file":"、".join(names),"bid_files":names,"created_at":time.time(),"finished_at":time.time()})
+            "bid_file":"、".join(names),"bid_files":names,
+            "started_at":started,"updated_at":finished,"created_at":started,"finished_at":finished})
         return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
@@ -175,41 +237,52 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
         shutil.rmtree(folder,ignore_errors=True)
         raise
     except ValueError as e:
-        write_state(job_id,{"job_id":job_id,"status":"failed","progress":100,
-            "message":"智能比对失败","error":str(e),"finished_at":time.time()})
+        finished=time.time()
+        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+            "message":"智能比对失败","error":str(e),"started_at":started,
+            "updated_at":finished,"finished_at":finished})
         raise HTTPException(400,str(e))
     except Exception as e:
-        write_state(job_id,{"job_id":job_id,"status":"failed","progress":100,
-            "message":"智能比对失败","error":str(e),"finished_at":time.time()})
+        finished=time.time()
+        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+            "message":"智能比对失败","error":str(e),"started_at":started,
+            "updated_at":finished,"finished_at":finished})
         raise HTTPException(500,f"智能比对失败：{e}")
 
 
 @app.post("/api/smart/excel-detect")
-async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...), trial:bool=Form(False)):
+async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...), trial:bool=Form(False), job_id:str=Form("")):
     if Path(tender_file.filename or "").suffix.lower() != ".xlsx":
         raise HTTPException(400,"招标模板必须为 XLSX")
     if Path(bid_file.filename or "").suffix.lower() != ".xlsx":
         raise HTTPException(400,"我方投标文件必须为 XLSX")
-    job_id=uuid.uuid4().hex[:12]
+    job_id=job_id.strip() or uuid.uuid4().hex[:12]
+    validate_job_id(job_id)
     folder=JOBS/job_id
+    if folder.exists():
+        raise HTTPException(409,"任务 ID 已存在，请重试")
     folder.mkdir(parents=True,exist_ok=False)
+    started=time.time()
     try:
         tender_path=folder/"tender.xlsx"
         bid_path=folder/"bid.xlsx"
-        await save_upload(tender_file,tender_path)
-        await save_upload(bid_file,bid_path)
-        write_state(job_id,{"job_id":job_id,"status":"running","progress":20,
-            "message":"正在逐个工作表比对单元格、公式、格式与图片","files":2,
+        write_state(job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
+            "message":"正在上传文件…","files":2,
             "tender_file":tender_file.filename,"bid_file":bid_file.filename,
-            "created_at":time.time()})
+            "started_at":started,"updated_at":started,"created_at":started})
+        await save_upload(tender_file,tender_path)
+        report_progress(job_id,5,"正在上传投标工作簿…","uploading")
+        await save_upload(bid_file,bid_path)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, bid_path], [tender_file.filename, bid_file.filename], trial)
-        write_state(job_id,{"job_id":job_id,"status":"completed","progress":100,
+        finished=time.time()
+        write_state(job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
             "tender_file":tender_file.filename,
-            "bid_file":bid_file.filename,"created_at":time.time(),"finished_at":time.time()})
+            "bid_file":bid_file.filename,"started_at":started,"updated_at":finished,
+            "created_at":started,"finished_at":finished})
         return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
@@ -217,12 +290,16 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
         shutil.rmtree(folder,ignore_errors=True)
         raise
     except ValueError as e:
-        write_state(job_id,{"job_id":job_id,"status":"failed","progress":100,
-            "message":"智能比对失败","error":str(e),"finished_at":time.time()})
+        finished=time.time()
+        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+            "message":"智能比对失败","error":str(e),"started_at":started,
+            "updated_at":finished,"finished_at":finished})
         raise HTTPException(400,str(e))
     except Exception as e:
-        write_state(job_id,{"job_id":job_id,"status":"failed","progress":100,
-            "message":"智能比对失败","error":str(e),"finished_at":time.time()})
+        finished=time.time()
+        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+            "message":"智能比对失败","error":str(e),"started_at":started,
+            "updated_at":finished,"finished_at":finished})
         raise HTTPException(500,f"智能比对失败：{e}")
 
 

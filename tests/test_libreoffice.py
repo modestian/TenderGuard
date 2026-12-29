@@ -114,7 +114,7 @@ class TrialTests(unittest.TestCase):
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
 
-    def excel(self):
+    def excel(self, extra=None):
         from openpyxl import Workbook
         files = {}
         for field, value in (("tender_file", 10), ("bid_file", 11)):
@@ -127,7 +127,33 @@ class TrialTests(unittest.TestCase):
                 book.active["C1"] = "正常填写"
             book.save(path)
             files[field] = (path.name, path.read_bytes())
-        return self.client.post("/api/smart/excel-detect", files=files, data={"trial":"true"}).json()
+        return self.client.post("/api/smart/excel-detect", files=files, data={"trial":"true", **(extra or {})}).json()
+
+    def test_job_progress_and_custom_id(self):
+        import pymupdf
+        job_id = self.client.post("/api/smart/jobs").json()["job_id"]
+        self.assertRegex(job_id, r"^[a-f0-9]{12}$")
+        seen = []
+
+        def convert(source, target):
+            state = main.read_state(job_id)
+            seen.append((state.get("stage"), state.get("progress"), state.get("message")))
+            target.mkdir(exist_ok=True)
+            path = target / (source.stem + ".pdf")
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((40, 100), "Price: 100")
+                doc.save(path)
+            return path
+
+        with patch.object(main, "render_pdf", side_effect=convert):
+            data = self.excel({"job_id": job_id})
+        self.assertEqual(data["job_id"], job_id)
+        self.assertTrue(any(stage == "render" and 28 <= pct <= 68 for stage, pct, _ in seen))
+        job = self.client.get(f"/api/smart/jobs/{job_id}").json()
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["progress"], 100)
+        self.assertGreaterEqual(job["elapsed_seconds"], 0)
+        self.assertEqual(self.client.get("/api/smart/jobs/000000000000").status_code, 404)
 
     def test_failure_preserves_original(self):
         with patch.object(main, "render_pdf", side_effect=lo.LibreOfficeError("<fail>")):

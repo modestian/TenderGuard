@@ -603,8 +603,17 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
     }
 
 
-def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_prefix=''):
+def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_prefix='', progress=None):
     template_path, candidate_path = Path(template_path), Path(candidate_path)
+
+    def notify(fraction, message):
+        if progress is not None:
+            try:
+                progress(max(0.0, min(1.0, fraction)), message)
+            except Exception:
+                pass
+
+    notify(0.02, '正在读取 Excel 模板与投标工作簿…')
     try:
         twb = load_workbook(template_path, data_only=False, keep_links=True)
         bwb = load_workbook(candidate_path, data_only=False, keep_links=True)
@@ -612,6 +621,7 @@ def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_pref
         raise ValueError(f'无法读取 Excel 工作簿，请确认文件为有效的 XLSX：{e}')
     t_names = list(twb.sheetnames)
     b_names = list(bwb.sheetnames)
+    notify(0.15, f'正在比对 {len(t_names)} 个模板工作表…')
     findings_all, sections = [], []
     matched_count = missing_count = extra_count = filled_sections = fill_total = 0
     if t_names != b_names:
@@ -626,6 +636,7 @@ def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_pref
         order_changed = None
 
     for idx, name in enumerate(t_names):
+        notify(0.15 + 0.72*idx/max(1, len(t_names)), f'正在比对工作表（{idx+1}/{len(t_names)}）：{name[:40]}')
         sec_id = f'sec-{idx + 1:02d}'
         title = name
         sec_findings = []
@@ -659,6 +670,7 @@ def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_pref
         matched_count += 1
         t_ws, b_ws = twb[name], bwb[name]
         res = _compare_sheet(t_ws, b_ws, sec_id, idx + 1, asset_dir, asset_prefix, add, sec_findings)
+        notify(0.15 + 0.72*(idx+1)/max(1, len(t_names)), f'已完成工作表比对（{idx+1}/{len(t_names)}）')
         fill_total += res['fill_count']
         if res['status'] == 'filled':
             filled_sections += 1
@@ -710,6 +722,7 @@ def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_pref
             'bid_blocks': nonempty, 'findings': sec_findings, 'rows': rows,
         })
 
+    notify(0.90, '正在检查工作簿外链、对象与全局设置…')
     # Workbook-level checks.
     if order_changed:
         common_t, common_b = order_changed
@@ -795,6 +808,7 @@ def analyze_excel_pair(template_path, candidate_path, asset_dir=None, asset_pref
     findings_all.sort(key=lambda f: (SEV_ORDER.get(f.get('severity'), 9),
                                      f.get('section_index', 999),
                                      f.get('row') or 0))
+    notify(1.0, '工作簿结构比对完成')
     return {
         'kind': 'excel',
         'status': overall,

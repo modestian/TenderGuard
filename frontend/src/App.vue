@@ -15,6 +15,9 @@ const smartTender=ref<File|null>(null),smartBids=ref<File[]>([]);
 const smartBid=computed(()=>smartBids.value[0]||null);
 const multiResult=computed(()=>smartResult.value?.bid_files?.length>1);
 const smartBusy=ref(false),smartError=ref(""),smartJobId=ref(""),smartResult=ref<any>(null);
+const smartProgress=reactive({percent:0,message:"",elapsed:0,indeterminate:true});
+let progressTimer:ReturnType<typeof setInterval>|undefined,progressTicker:ReturnType<typeof setInterval>|undefined;
+let progressRun=0,progressPolling=false,progressStartedAt=0;
 const trialEnabled=ref(false),trialResult=ref<any>(null),structureError=ref("");
 const smartDrag=ref<"tender"|"bid"|"">("");
 const alignedSections=computed(()=>((smartResult.value?.sections||[]) as any[]).filter(s=>s.status!=="extra"));
@@ -64,9 +67,53 @@ function dropFile(which:"tender"|"bid",event:DragEvent){
  if(event.dataTransfer?.files.length)setFiles(which,Array.from(event.dataTransfer.files));
 }
 function clearReport(){
+ stopProgressPolling();
  smartResult.value=null;trialResult.value=null;structureError.value="";
  smartJobId.value="";
  smartError.value="";
+}
+function formatElapsed(seconds:number){
+ const total=Math.max(0,Math.floor(seconds));
+ return total<60?total+" 秒":Math.floor(total/60)+" 分 "+String(total%60).padStart(2,"0")+" 秒";
+}
+function stopProgressPolling(){
+ progressRun++;progressPolling=false;
+ if(progressTimer!==undefined){clearInterval(progressTimer);progressTimer=undefined;}
+ if(progressTicker!==undefined){clearInterval(progressTicker);progressTicker=undefined;}
+}
+function resetProgress(message=""){
+ stopProgressPolling();
+ smartProgress.percent=0;smartProgress.message=message;smartProgress.elapsed=0;smartProgress.indeterminate=true;
+}
+async function pollProgress(jobId:string,run:number){
+ if(run!==progressRun||progressPolling)return;
+ progressPolling=true;
+ try{
+  const {data}=await api.get(`/smart/jobs/${jobId}`,{timeout:5000});
+  if(run!==progressRun)return;
+  const pct=Math.max(0,Math.min(99,Number(data.progress)||0));
+  smartProgress.percent=Math.max(smartProgress.percent,pct);
+  if(data.message)smartProgress.message=data.message;
+  smartProgress.indeterminate=!smartProgress.percent;
+  if(typeof data.elapsed_seconds==="number")smartProgress.elapsed=Math.max(smartProgress.elapsed,Math.round(data.elapsed_seconds));
+ }catch(e:any){
+  if(e?.response?.status!==404&&run===progressRun&&!smartProgress.message)smartProgress.message="正在处理，请稍候…";
+ }finally{
+  if(run===progressRun)progressPolling=false;
+ }
+}
+function startProgressPolling(jobId:string){
+ stopProgressPolling();
+ const run=progressRun;
+ progressStartedAt=Date.now();
+ smartProgress.percent=0;smartProgress.elapsed=0;smartProgress.indeterminate=true;
+ progressTicker=window.setInterval(()=>{
+  if(run===progressRun)smartProgress.elapsed=Math.floor((Date.now()-progressStartedAt)/1000);
+ },1000);
+ progressTimer=window.setInterval(()=>{
+  if(run===progressRun)void pollProgress(jobId,run);
+ },1000);
+ void pollProgress(jobId,run);
 }
 function setFiles(which:"tender"|"bid",files:File[],append=false){
  if(smartBusy.value)return;
@@ -89,14 +136,30 @@ function removeVolume(index:number){
 }
 async function startSmartDetect(){
  if(!smartReady.value||smartBusy.value)return;
- smartBusy.value=true;clearReport();
+ smartBusy.value=true;clearReport();resetProgress("正在创建检测任务…");
  try{
+  let jobId="";
+  try{
+   const {data:job}=await api.post("/smart/jobs");
+   jobId=job?.job_id||"";
+  }catch(e:any){
+   if(e?.response?.status!==404)throw e;
+  }
   const fd=new FormData();
   fd.append("tender_file",smartTender.value!);
   for(const file of smartBids.value)fd.append("bid_file",file);
   if(trialEnabled.value)fd.append("trial","true");
+  if(jobId){
+   fd.append("job_id",jobId);
+   smartProgress.message="正在上传文件…";
+   startProgressPolling(jobId);
+  }else{
+   smartProgress.message=trialEnabled.value?"正在检测原件、调用 LibreOffice 渲染并比对页面，请稍候…":smartLoadingText.value;
+  }
   const endpoint=fileKind(smartTender.value)==="xlsx"?"/smart/excel-detect":"/smart/word-detect";
-  const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?1800000:600000});
+  const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?3600000:600000});
+  stopProgressPolling();
+  smartProgress.percent=100;smartProgress.message="检测完成";
   structureError.value=data.result.error||"";
   smartResult.value=structureError.value?null:data.result;
   trialResult.value=data.trial_result?.kind==="visual"?data.trial_result:null;
@@ -110,7 +173,7 @@ async function startSmartDetect(){
  }catch(e:any){
   const detail=e?.response?.data?.detail;
   smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"智能检测失败");
- }finally{smartBusy.value=false;}
+ }finally{stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;}
 }
 async function initializeReport(){
  stackSheets.value=isExcel.value&&alignedSections.value.some(s=>s.rows?.some((r:any)=>r.cols>=8));
@@ -122,7 +185,7 @@ async function initializeReport(){
  window.scrollTo({top:0});
  syncActiveAligned();
 }
-function resetSmart(){smartTender.value=null;smartBids.value=[];clearReport();activeAlignedId.value="";activeView.value="home";}
+function resetSmart(){smartTender.value=null;smartBids.value=[];clearReport();resetProgress();activeAlignedId.value="";activeView.value="home";}
 async function loadOfficeStatus(){
  if(officeStatusLoading.value)return;
  officeStatusLoading.value=true;
@@ -199,7 +262,7 @@ watch(activeAlignedId,()=>{
  });
 });
 onMounted(()=>{window.addEventListener("scroll",onAlignedScroll,{passive:true});loadOfficeStatus();});
-onUnmounted(()=>{window.removeEventListener("scroll",onAlignedScroll);if(scrollRaf)cancelAnimationFrame(scrollRaf);});
+onUnmounted(()=>{window.removeEventListener("scroll",onAlignedScroll);if(scrollRaf)cancelAnimationFrame(scrollRaf);stopProgressPolling();});
 function rowClass(r:any){return `row-${r.status||r.type}`;}
 function sheetGridStyle(r:any){
  const weights:number[]=Array.isArray(r.col_weights)&&r.col_weights.length?r.col_weights:Array.from({length:Number(r.cols)||1},()=>1);
@@ -242,7 +305,7 @@ function assetUrl(url:string){return url;}
   <section v-if="activeView==='visual'&&!trialResult" class="upload-home">
    <div class="smart-head">
     <h1>LibreOffice 页面对照</h1>
-    <p v-if="smartBusy">{{trialEnabled?'正在渲染并比对页面…':'正在进行结构检测，请完成后再开启页面对照。'}}</p>
+    <p v-if="smartBusy">{{smartProgress.message||(trialEnabled?'正在渲染并比对页面…':'正在进行结构检测，请完成后再开启页面对照。')}} · 已用 {{formatElapsed(smartProgress.elapsed)}}</p>
     <p v-else>对照模板与投标文件的实际排版，标注文字、图片与位置变化。请在智能检测中启用页面对照后开始检测。</p>
     <el-button type="primary" :disabled="smartBusy" @click="trialEnabled=!!officeStatus?.available;goView('home')">前往智能检测</el-button>
    </div>
@@ -297,7 +360,17 @@ function assetUrl(url:string){return url;}
       <el-button type="primary" size="large" :loading="smartBusy" :disabled="!smartReady" @click="startSmartDetect">{{smartBusy?"正在比对…":"开始检测"}}<svg v-if="!smartBusy" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></el-button>
      </div>
     </div>
-    <div v-if="smartBusy" class="smart-loading" role="status">{{trialEnabled?"正在检测原件、调用 LibreOffice 渲染并比对页面，请稍候…":smartLoadingText}}</div>
+    <div v-if="smartBusy" class="smart-loading" role="status" aria-live="polite">
+     <div class="smart-progress-info">
+      <span>{{smartProgress.message||(trialEnabled?"正在检测原件、调用 LibreOffice 渲染并比对页面，请稍候…":smartLoadingText)}}</span>
+      <b v-if="smartProgress.percent>0">{{smartProgress.percent}}%</b>
+      <small>已用 {{formatElapsed(smartProgress.elapsed)}}</small>
+     </div>
+     <div class="smart-progress-bar" :class="{indeterminate:smartProgress.indeterminate}" role="progressbar" aria-label="检测进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="smartProgress.percent">
+      <i :style="{width:(smartProgress.percent||0)+'%'}"></i>
+     </div>
+     <p v-if="trialEnabled" class="smart-progress-note">启用 LibreOffice 页面对照时，大文件或多分册可能需要十分钟以上，请保持页面和后端运行。</p>
+    </div>
    </div>
    <section class="scope">
     <h2>检测范围</h2>

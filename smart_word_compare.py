@@ -1959,11 +1959,18 @@ def analyze_pair(tender_path, bid_path, asset_dir=None, asset_prefix=''):
     return analyze_volumes(tender_path, [bid_path], asset_dir, asset_prefix)
 
 
-def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=None):
+def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=None, progress=None):
     paths = list(paths)
     names = names or [Path(path).name for path in paths]
     if not paths or len(names) != len(paths):
         raise ValueError('请提供投标文件及其对应文件名')
+
+    def notify(fraction, message):
+        if progress is not None:
+            try:
+                progress(max(0.0, min(1.0, fraction)), message)
+            except Exception:
+                pass
 
     def read_blocks(path, side, prefix=''):
         ctx = None
@@ -1972,6 +1979,7 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
                    'file_prefix': prefix, 'cache': {}}
         return extract_blocks(Document(str(path)), ctx)
 
+    notify(0.02, '正在读取招标模板并定位格式章节…')
     t_blocks = read_blocks(tender_path, 'tender')
     chap = find_format_chapter(t_blocks)
     if not chap:
@@ -1979,8 +1987,11 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
     t_sections = extract_template_sections(t_blocks, chap)
     if not t_sections:
         raise ValueError('已定位到格式章节，但未能自动拆分出章节条目')
+    notify(0.10, f'已识别 {len(t_sections)} 个模板章节，正在读取投标分册…')
     b_blocks, b_sections = [], []
+    total_volumes = len(paths)
     for number, (path, name) in enumerate(zip(paths, names), 1):
+        notify(0.10 + 0.25*(number-1)/total_volumes, f'正在解析投标分册（{number}/{total_volumes}）：{name}')
         blocks = read_blocks(path, 'bid', f'v{number}_' if len(paths) > 1 else '')
         entries = extract_bid_sections(blocks, t_sections)
         if not entries:
@@ -1999,7 +2010,10 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
         for entry in entries:
             b_sections.append(dict(entry, start=offset + entry['start'], end=offset + entry['end'],
                                    source_file=name, volume=number))
+        notify(0.10 + 0.25*number/total_volumes, f'已解析投标分册（{number}/{total_volumes}）：{name}')
+    notify(0.38, '正在全局匹配模板与投标章节…')
     section_matches = match_sections_global(t_sections, b_sections)
+    notify(0.42, f'已匹配 {len(section_matches)}/{len(t_sections)} 个模板章节，开始逐章核对…')
     used_b = set(section_matches.values())
     sections = []
     findings_all = []
@@ -2009,7 +2023,10 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
     extra_count = 0
     filled_sections = 0
     fill_total = 0
+    total_sections = len(t_sections)
     for idx, t_sec in enumerate(t_sections):
+        notify(0.42 + 0.53*idx/max(1, total_sections),
+               f'正在核对模板章节（{idx+1}/{total_sections}）：{t_sec["title"][:40]}')
         b_idx = section_matches.get(idx)
         sec_id = f'sec-{idx + 1:02d}'
         if b_idx is None:
@@ -2052,6 +2069,7 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
             item['section_title'] = title
             item['section_index'] = idx + 1
             findings_all.append(item)
+    notify(0.96, '正在整理模板外章节与汇总风险…')
     for b_idx, b_sec in enumerate(b_sections):
         if b_idx in used_b:
             continue
@@ -2095,6 +2113,7 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
         overall = 'no_configured_rule_violation'
     order = {'critical': 0, 'manual_review': 1, 'info': 2}
     findings_all.sort(key=lambda f: (order.get(f.get('severity'), 9), f.get('section_index', 999)))
+    notify(1.0, '原文结构比对完成')
     return {
         'status': overall,
         'overall_status': overall,
