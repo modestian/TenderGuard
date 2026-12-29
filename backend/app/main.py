@@ -1,10 +1,11 @@
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from typing import List
 import json, uuid, shutil, sys, time, re, mimetypes
+from .libreoffice import LibreOfficeError, libreoffice_status, render_pdf
 
 ROOT=Path(__file__).resolve().parents[2]
 STORAGE=ROOT/"backend"/"storage"
@@ -48,13 +49,97 @@ def health():
     return {"status":"ok","service":"tender-integrity-workbench","version":"13.0.0"}
 
 
-def validate_smart_job_id(job_id:str):
+def validate_job_id(job_id:str):
     if not re.fullmatch(r"[a-f0-9]{12}",job_id):
         raise HTTPException(400,"任务 ID 格式无效")
 
 
+@app.get("/api/tools/libreoffice/status")
+def get_libreoffice_status():
+    status = libreoffice_status()
+    if status["available"]:
+        try:
+            from . import page_compare
+        except ImportError:
+            return {"available": False, "message": "页面对照需要 PyMuPDF，请按 backend/requirements.txt 更新后端依赖"}
+    return {**status, "page_compare":True}
+
+
+def save_report(folder, result, render):
+    (folder/"smart_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+    (folder/"smart_report.html").write_text(render(result),encoding="utf-8")
+
+
+def compare_documents(job_id, sources, filenames, trial):
+    folder = JOBS/job_id
+    word = sources[0].suffix == ".docx"
+    if word:
+        from smart_word_compare import analyze_volumes, render_html
+    else:
+        from smart_excel_compare import analyze_excel_pair, render_html
+
+    assets = (folder/"align_assets", f"/api/smart/asset/{job_id}")
+    try:
+        if word:
+            original = analyze_volumes(sources[0], sources[1:], *assets, filenames[1:])
+        else:
+            original = analyze_excel_pair(*sources, *assets)
+            original["bid_file"] = filenames[1]
+        original["tender_file"] = filenames[0]
+    except ValueError as exc:
+        if not trial or not word:
+            raise
+        # 无可识别章节时仍可逐页查看，绝不将结构检测标为通过。
+        original = {"status":"unavailable", "error":str(exc), "summary":{"critical":None, "manual_review":None}}
+
+    visual = None
+    if trial:
+        target = folder/"trial"
+        try:
+            from . import page_compare
+            paths = []
+            for source, name in zip(sources, filenames):
+                try:
+                    paths.append(render_pdf(source, target))
+                except LibreOfficeError as exc:
+                    raise ValueError(f"{name} 渲染失败：{exc}") from exc
+            report = page_compare.compare_pages(paths, filenames, f"/api/smart/page/{job_id}")
+            save_report(target, report, page_compare.render_html)
+            visual = report
+            original["trial"] = {"mode":"visual", "summary":report["summary"]}
+        except Exception as exc:
+            if "error" in original:
+                raise ValueError(f"结构检测失败：{original['error']}。页面对照失败：{exc}") from exc
+            original["trial"] = {"mode":"visual", "error":str(exc) or "页面对照失败"}
+    if "error" in original:
+        from html import escape
+        def render_unavailable(result):
+            return '<meta charset="utf-8"><p>结构检测未完成：' + escape(result["error"]) + '</p>'
+        save_report(folder, original, render_unavailable)
+    else:
+        save_report(folder, original, render_html)
+    return original, visual
+
+
+@app.get("/api/smart/page/{job_id}/{document}/{number}.png")
+def get_page(job_id:str, document:int, number:int):
+    validate_job_id(job_id)
+    if document < 0 or number < 1:
+        raise HTTPException(404,"页面不存在")
+    stem = "tender" if document == 0 else "bid" if document == 1 else f"bid_{document}"
+    path = JOBS/job_id/"trial"/f"{stem}.pdf"
+    if not path.is_file():
+        raise HTTPException(404,"页面不存在")
+    from .page_compare import page_png
+    try:
+        return Response(page_png(path, number), media_type="image/png",
+                        headers={"Cache-Control":"private, max-age=600"})
+    except (IndexError, OverflowError):
+        raise HTTPException(404,"页面不存在")
+
+
 @app.post("/api/smart/word-detect")
-async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[UploadFile]=File(...)):
+async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[UploadFile]=File(...), trial:bool=Form(False)):
     if Path(tender_file.filename or "").suffix.lower() != ".docx":
         raise HTTPException(400,"招标文件必须为 DOCX")
     if not bid_file or any(Path(f.filename or "").suffix.lower() != ".docx" for f in bid_file):
@@ -76,19 +161,14 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
             "tender_file":tender_file.filename,"bid_file":"、".join(names),"bid_files":names,
             "created_at":time.time()})
         sys.path.insert(0,str(ROOT))
-        from smart_word_compare import analyze_volumes, render_html
-        asset_dir=folder/"align_assets"
-        result=await run_in_threadpool(analyze_volumes,tender_path,paths,asset_dir,f"/api/smart/asset/{job_id}",names)
-        result["tender_file"]=tender_file.filename
-        (folder/"smart_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
-        (folder/"smart_report.html").write_text(render_html(result),encoding="utf-8")
+        result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, *paths], [tender_file.filename, *names], trial)
         write_state(job_id,{"job_id":job_id,"status":"completed","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
             "tender_file":tender_file.filename,
             "bid_file":"、".join(names),"bid_files":names,"created_at":time.time(),"finished_at":time.time()})
-        return {"job_id":job_id,"status":result["status"],"result":result,
+        return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
     except HTTPException:
@@ -105,7 +185,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
 
 
 @app.post("/api/smart/excel-detect")
-async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...)):
+async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...), trial:bool=Form(False)):
     if Path(tender_file.filename or "").suffix.lower() != ".xlsx":
         raise HTTPException(400,"招标模板必须为 XLSX")
     if Path(bid_file.filename or "").suffix.lower() != ".xlsx":
@@ -123,18 +203,14 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
             "tender_file":tender_file.filename,"bid_file":bid_file.filename,
             "created_at":time.time()})
         sys.path.insert(0,str(ROOT))
-        from smart_excel_compare import analyze_excel_pair, render_html as render_excel_html
-        asset_dir=folder/"align_assets"
-        result=await run_in_threadpool(analyze_excel_pair,tender_path,bid_path,asset_dir,f"/api/smart/asset/{job_id}")
-        (folder/"smart_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
-        (folder/"smart_report.html").write_text(render_excel_html(result),encoding="utf-8")
+        result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, bid_path], [tender_file.filename, bid_file.filename], trial)
         write_state(job_id,{"job_id":job_id,"status":"completed","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
             "tender_file":tender_file.filename,
             "bid_file":bid_file.filename,"created_at":time.time(),"finished_at":time.time()})
-        return {"job_id":job_id,"status":result["status"],"result":result,
+        return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
     except HTTPException:
@@ -152,10 +228,19 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
 
 @app.get("/api/smart/asset/{job_id}/{which}/{filename}")
 def get_smart_asset(job_id:str,which:str,filename:str):
-    validate_smart_job_id(job_id)
+    return asset_response(job_id, which, filename, JOBS/job_id)
+
+
+@app.get("/api/smart/trial/asset/{job_id}/{which}/{filename}")
+def get_trial_asset(job_id:str,which:str,filename:str):
+    return asset_response(job_id, which, filename, JOBS/job_id/"trial")
+
+
+def asset_response(job_id, which, filename, folder):
+    validate_job_id(job_id)
     if which not in ("tender","bid") or not re.fullmatch(r"[A-Za-z0-9_.-]+",filename):
         raise HTTPException(400,"资源参数无效")
-    base=(JOBS/job_id/"align_assets"/which).resolve()
+    base=(folder/"align_assets"/which).resolve()
     p=(base/filename).resolve()
     if base not in p.parents or not p.is_file():
         raise HTTPException(404,"图片资源不存在")
@@ -164,16 +249,18 @@ def get_smart_asset(job_id:str,which:str,filename:str):
 
 
 @app.get("/api/smart/report/{job_id}")
-def get_smart_report(job_id:str):
-    validate_smart_job_id(job_id)
-    p=JOBS/job_id/"smart_report.json"
+def get_smart_report(job_id:str, trial:bool=False):
+    validate_job_id(job_id)
+    p=JOBS/job_id/("trial" if trial else ".")/"smart_report.json"
     if not p.exists(): raise HTTPException(404,"智能比对报告不存在")
     return json.loads(p.read_text(encoding="utf-8"))
 
 
 @app.get("/api/smart/report/{job_id}/html")
-def get_smart_report_html(job_id:str):
-    validate_smart_job_id(job_id)
-    p=JOBS/job_id/"smart_report.html"
+def get_smart_report_html(job_id:str, trial:bool=False):
+    validate_job_id(job_id)
+    p=JOBS/job_id/("trial" if trial else ".")/"smart_report.html"
     if not p.exists(): raise HTTPException(404,"智能比对报告不存在")
+    if trial:
+        return FileResponse(p, media_type="text/html", headers={"Content-Security-Policy":"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"})
     return FileResponse(p,media_type="text/html",filename=f"{job_id}-smart-report.html")

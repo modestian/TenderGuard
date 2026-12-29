@@ -331,8 +331,10 @@ def paragraph_signature(p, normal_style):
     pf = p.paragraph_format
     st = p.style
     run = next((r for r in p.runs if (r.text or '').strip()), None)
+    # LibreOffice 可写出 python-docx 枚举未覆盖的 start/end，保留原始对齐值。
+    alignment = p._p.find(qn('w:pPr') + '/' + qn('w:jc'))
     sig = {
-        'align': str(pf.alignment) if pf.alignment is not None else '',
+        'align': alignment.get(qn('w:val'), '') if alignment is not None else '',
         'first_indent': round(pf.first_line_indent.pt, 1) if pf.first_line_indent else None,
         'line_spacing': str(pf.line_spacing) if pf.line_spacing is not None else '',
     }
@@ -1965,6 +1967,13 @@ table.rowtbl{margin-top:2px}
     out = [f"<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>智能比对报告</title><style>{css}</style></head><body><div class='wrap'>"]
     out.append('<h1>投标文件智能比对报告</h1>')
     out.append(f"<div class='sub'>招标文件：{e(result['tender_file'])} ｜ 我方文件：{e(result['bid_file'])} ｜ 生成时间：{e(result['generated_at'])}</div>")
+    if trial := result.get('trial'):
+        if 'error' in trial:
+            out.append('<p>页面对照失败：' + e(trial['error']) + '</p>')
+        else:
+            visual = trial['summary']
+            out.append(f"<p>另见 LibreOffice 页面对照报告。配对 {visual['paired']} 页，"
+                       f"人工复核 {visual['manual_review']} 条，提示 {visual['info']} 条。未计入结构检测统计。</p>")
     s = result['summary']
     out.append("<div class='cards'>")
     for label, key, cls in [('模板章节', 'template_sections', ''), ('已匹配', 'matched_sections', ''),

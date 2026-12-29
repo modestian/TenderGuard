@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import PageCompare from "./PageCompare.vue";
 import axios from "axios";
 const uploads=computed(()=>[
  {key:"tender" as const,title:"招标文件",hint:"招标方提供的原始模板",file:smartTender.value},
@@ -14,6 +15,7 @@ const smartTender=ref<File|null>(null),smartBids=ref<File[]>([]);
 const smartBid=computed(()=>smartBids.value[0]||null);
 const multiResult=computed(()=>smartResult.value?.bid_files?.length>1);
 const smartBusy=ref(false),smartError=ref(""),smartJobId=ref(""),smartResult=ref<any>(null);
+const trialEnabled=ref(false),trialResult=ref<any>(null),structureError=ref("");
 const smartDrag=ref<"tender"|"bid"|"">("");
 const alignedSections=computed(()=>((smartResult.value?.sections||[]) as any[]).filter(s=>s.status!=="extra"));
 const activeAlignedId=ref("");
@@ -24,13 +26,14 @@ const activeAlignedIndex=computed(()=>{
 });
 const sectionFilter=ref("all");
 const expanded=reactive<Record<string,boolean>>({});
-const activeView=ref<"home"|"compare"|"risks">("home");
+const activeView=ref<"home"|"compare"|"risks"|"visual">("home");
+const officeStatus=ref<{available:boolean;path?:string|null;message:string}|null>(null),officeStatusLoading=ref(false);
 const smartReady=computed(()=>!!smartTender.value&&!!smartBid.value&&fileKind(smartTender.value)===fileKind(smartBid.value));
 const isExcel=computed(()=>smartResult.value?.kind==="excel"||(!smartResult.value&&fileKind(smartTender.value||smartBid.value)==="xlsx"));
 const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
 const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在定位模板章节并核对投标文件，大文件可能需要几分钟…");
 function fileKind(file:File|null){return file&&file.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx";}
-function goView(view:"home"|"compare"|"risks"){
+function goView(view:"home"|"compare"|"risks"|"visual"){
  if((view==="compare"||view==="risks")&&!smartResult.value)return;
  activeView.value=view;
  nextTick(()=>{
@@ -60,7 +63,7 @@ function dropFile(which:"tender"|"bid",event:DragEvent){
  if(event.dataTransfer?.files.length)setFiles(which,Array.from(event.dataTransfer.files));
 }
 function clearReport(){
- smartResult.value=null;
+ smartResult.value=null;trialResult.value=null;structureError.value="";
  smartJobId.value="";
  smartError.value="";
 }
@@ -85,28 +88,46 @@ function removeVolume(index:number){
 }
 async function startSmartDetect(){
  if(!smartReady.value||smartBusy.value)return;
- smartBusy.value=true;smartError.value="";smartResult.value=null;smartJobId.value="";
+ smartBusy.value=true;clearReport();
  try{
   const fd=new FormData();
   fd.append("tender_file",smartTender.value!);
   for(const file of smartBids.value)fd.append("bid_file",file);
+  if(trialEnabled.value)fd.append("trial","true");
   const endpoint=fileKind(smartTender.value)==="xlsx"?"/smart/excel-detect":"/smart/word-detect";
-  const {data}=await api.post(endpoint,fd,{timeout:600000});
-  smartResult.value=data.result;smartJobId.value=data.job_id;
-  for(const k of Object.keys(expanded))delete expanded[k];
-  for(const s of (data.result.sections||[]))expanded[s.id]=s.status==="critical"||s.status==="missing";
-  sectionFilter.value="all";
-  activeAlignedId.value="";
-  activeView.value="compare";
-  await nextTick();
-  window.scrollTo({top:0,behavior:"smooth"});
-  syncActiveAligned();
+  const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?1800000:600000});
+  structureError.value=data.result.error||"";
+  smartResult.value=structureError.value?null:data.result;
+  trialResult.value=data.trial_result?.kind==="visual"?data.trial_result:null;
+  if(trialEnabled.value&&!trialResult.value&&!data.result.trial?.error){
+   smartResult.value.trial={error:"后端未返回页面报告，请重启新版后端后重新检测"};
+  }
+  smartJobId.value=data.job_id;
+  activeView.value=trialResult.value?"visual":"compare";
+  await initializeReport();
  }catch(e:any){
   const detail=e?.response?.data?.detail;
   smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"智能检测失败");
  }finally{smartBusy.value=false;}
 }
-function resetSmart(){smartTender.value=null;smartBids.value=[];smartResult.value=null;smartJobId.value="";smartError.value="";activeAlignedId.value="";activeView.value="home";}
+async function initializeReport(){
+ for(const k of Object.keys(expanded))delete expanded[k];
+ for(const s of smartResult.value?.sections||[])expanded[s.id]=s.status==="critical"||s.status==="missing";
+ sectionFilter.value="all";
+ activeAlignedId.value="";
+ await nextTick();
+ window.scrollTo({top:0});
+ syncActiveAligned();
+}
+function resetSmart(){smartTender.value=null;smartBids.value=[];clearReport();activeAlignedId.value="";activeView.value="home";}
+async function loadOfficeStatus(){
+ if(officeStatusLoading.value)return;
+ officeStatusLoading.value=true;
+ try{const {data}=await api.get("/tools/libreoffice/status");officeStatus.value=data.available&&!data.page_compare
+   ?{available:false,message:"后端仍是旧版本，请重启后端以启用页面对照"}:data;}
+ catch(e:any){officeStatus.value={available:false,path:null,message:e?.response?.data?.detail||"无法检测 LibreOffice 状态，请确认后端已启动"};}
+ finally{officeStatusLoading.value=false;if(!officeStatus.value?.available)trialEnabled.value=false;}
+}
 const smartSummary=computed(()=>smartResult.value?.summary||{});
 const filteredSections=computed(()=>{
  if(!smartResult.value)return [];
@@ -174,7 +195,7 @@ watch(activeAlignedId,()=>{
   else if(ir.bottom>lr.bottom)list.scrollTop+=ir.bottom-lr.bottom+8;
  });
 });
-onMounted(()=>window.addEventListener("scroll",onAlignedScroll,{passive:true}));
+onMounted(()=>{window.addEventListener("scroll",onAlignedScroll,{passive:true});loadOfficeStatus();});
 onUnmounted(()=>{window.removeEventListener("scroll",onAlignedScroll);if(scrollRaf)cancelAnimationFrame(scrollRaf);});
 function rowClass(r:any){return `row-${r.status||r.type}`;}
 function sheetGridStyle(r:any){
@@ -206,11 +227,23 @@ function assetUrl(url:string){return url;}
     <button class="nav-item" :class="{active:activeView==='home'}" @click="goView('home')">智能检测</button>
     <button class="nav-item" :class="{active:activeView==='compare'}" :disabled="!smartResult" @click="goView('compare')">{{isExcel?"工作表对照":"章节对照"}}</button>
     <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单<em v-if="smartResult?.summary?.critical" class="crit">{{smartResult.summary.critical}}</em><em v-else-if="smartResult" class="warn">{{smartResult.findings?.length||0}}</em></button>
+    <button class="nav-item" :class="{active:activeView==='visual'}" @click="goView('visual')">页面对照</button>
    </nav>
    <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>本地工作台</span>
   </div>
  </header>
  <main>
+  <el-alert v-if="smartResult?.trial?.error&&activeView!=='home'" type="warning" :closable="false" :title="'页面对照失败，已保留结构检测。'+smartResult.trial.error"/>
+  <el-alert v-if="structureError&&activeView==='visual'" type="warning" :closable="false" :title="'结构检测未完成，仅显示渲染页。'+structureError"/>
+  <PageCompare v-if="trialResult" v-show="activeView==='visual'" :key="smartJobId" :report="trialResult" :job="smartJobId"/>
+  <section v-if="activeView==='visual'&&!trialResult" class="upload-home">
+   <div class="smart-head">
+    <h1>LibreOffice 页面对照</h1>
+    <p v-if="smartBusy">{{trialEnabled?'正在渲染并比对页面…':'正在进行结构检测，请完成后再开启页面对照。'}}</p>
+    <p v-else>对照模板与投标文件的实际排版，标注文字、图片与位置变化。请在智能检测中启用页面对照后开始检测。</p>
+    <el-button type="primary" :disabled="smartBusy" @click="trialEnabled=!!officeStatus?.available;goView('home')">前往智能检测</el-button>
+   </div>
+  </section>
   <template v-if="activeView==='home'">
   <section class="upload-home">
    <div class="smart-head">
@@ -249,6 +282,11 @@ function assetUrl(url:string){return url;}
     </section>
     <el-alert v-if="smartTender&&smartBid&&!smartReady" title="招标模板和投标文件格式不一致，请统一使用 DOCX 或 XLSX" type="warning" show-icon :closable="false"/>
     <el-alert v-if="smartError" :title="smartError" type="error" show-icon @close="smartError=''"/>
+    <div class="trial-option">
+     <el-checkbox v-model="trialEnabled" :disabled="smartBusy||!officeStatus?.available">LibreOffice 页面对照（试运行）</el-checkbox>
+     <span v-if="officeStatus?.available">同时检测原件并渲染页面，完成后自动打开双页标注。耗时较长。</span>
+     <span v-else>{{officeStatus?.message||"正在检查后端环境…"}} <button type="button" @click="loadOfficeStatus">重新检测</button></span>
+    </div>
     <div class="smart-actions">
      <div class="hint">支持 DOCX 分册或单份 XLSX，单个文件最大 300 MB</div>
      <div class="smart-buttons">
@@ -256,7 +294,7 @@ function assetUrl(url:string){return url;}
       <el-button type="primary" size="large" :loading="smartBusy" :disabled="!smartReady" @click="startSmartDetect">{{smartBusy?"正在比对…":"开始检测"}}<svg v-if="!smartBusy" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></el-button>
      </div>
     </div>
-    <div v-if="smartBusy" class="smart-loading" role="status">{{smartLoadingText}}</div>
+    <div v-if="smartBusy" class="smart-loading" role="status">{{trialEnabled?"正在检测原件、调用 LibreOffice 渲染并比对页面，请稍候…":smartLoadingText}}</div>
    </div>
    <section class="scope">
     <h2>检测范围</h2>
@@ -513,7 +551,7 @@ function assetUrl(url:string){return url;}
   <div v-else class="empty-view"><p>还没有智能检测结果。</p><el-button type="primary" @click="goView('home')">去上传文件</el-button></div>
   </template>
 
-  <footer>文件在本机处理，原件保持只读。检测结果仅供人工复核。</footer>
+  <footer>文件在后端处理并保存，原件保持只读。检测结果仅供人工复核。</footer>
  </main>
 </div>
 </template>

@@ -10,6 +10,7 @@
 - Python 3.10 或更高版本（建议 Python 3.11/3.12）
 - Node.js 18 或更高版本（建议 Node.js 20 LTS）
 - npm
+- 对比试运行（可选，普通检测无需安装）：安装 LibreOffice；若未加入 PATH，可设置环境变量 `LIBREOFFICE_PATH` 指向 `soffice.exe` 或安装目录
 - 首次安装 Python / npm 依赖需要网络
 
 ## 2. 项目目录
@@ -97,6 +98,14 @@ npm run dev
 5. 在「风险清单」查看检测结论汇总、自动分析结果、风险条目与两侧对照明细；可点击风险项定位到对应章节/工作表，或打开完整 HTML 报告。模板外章节/工作表仅在「风险清单」中汇报。
 6. 严重风险与人工复核项均需人工确认后再提交投标文件。
 
+### LibreOffice 页面对照（试运行）
+
+1. 在后端安装 LibreOffice 并按 `backend/requirements.txt` 更新依赖（含 PyMuPDF）。升级后重启后端并刷新前端。普通结构检测无需 LibreOffice。
+2. 在「智能检测」上传 DOCX 模板和同标包各册，或两份 XLSX，勾选「LibreOffice 页面对照（试运行）」并开始检测。默认关闭。也可以从「页面对照」进入上传。旧版另存副本的任务需要重新检测。
+3. 成功后自动进入「页面对照」。左边是模板，右边是投标文件。用下拉框选择页码及分册。「上一条 / 下一条」可跨页查找差异。点击右侧条目可定位到标注，点击标注可回到条目。橙色代表复核，蓝色代表提示，选中后变红。可缩放、隐藏标注、按级别筛选或打开完整页面报告。
+4. 后端用独立配置调用 LibreOffice 生成 PDF（每份转换超时 180 秒），按全文件页面文字片段和稀疏页缩略图在所有分册间一对一匹配。先配相似页，等长时剩余同位置页会提示低匹配度。未配对页全部保留。匹配度不表示合规程度。章节对照、工作表对照及风险清单仍来自原件规则。结构识别失败时以界面提示为准，不能依据页面对照推断已完成结构检查。
+5. 文字变化按渲染页的文字层和位置定位，另比较缩放后的彩色画面以提示图片、线条、样式和可能的遮挡。无 OCR 或签章真伪鉴别。封面、说明、页眉页脚、正常填写、字体替换、换行和跨页都会影响结果。分页拆分、相似表格、重复页可能错配，细小差异也可能漏检。Excel 仅对照打印范围内的渲染页，公式、隐藏内容请另查结构检测。页面复核及提示单独统计。
+
 ### 分册与检测规则
 
 - Word 接口 `POST /api/smart/word-detect` 使用一个 `tender_file` 和一个或多个同名的 `bid_file` 表单字段。每份分册须有可识别的标题和不同的文件名。系统分别拆分，再对全部章节做一对一匹配，最后判断缺失。未匹配的投标章节列入模板外章节。分册识别失败会提示具体文件名。
@@ -109,6 +118,9 @@ npm run dev
 - 前端：`http://localhost:5173`
 - 后端 API：`http://127.0.0.1:8000`
 - OpenAPI 文档：`http://127.0.0.1:8000/docs`
+- 两个智能检测接口均接受表单字段 `trial=true`。响应 `result` 为结构检测，`result.trial` 给出渲染摘要或失败原因。成功时 `trial_result.kind=visual`，含页面统计 `summary`、配对页 `sections` 和带百分比标注框的 `findings`。Word 无法识别章节但成功渲染时，结构状态为 `unavailable`。
+- 页面报告为 `/api/smart/report/{job_id}?trial=true` 和 `/api/smart/report/{job_id}/html?trial=true`，报告内图片通过 `/api/smart/page/{job_id}/{document}/{number}.png` 按需加载，需能访问后端。文件序号 0 为模板，1 起为投标分册，页码从 1 开始。
+- LibreOffice 状态：`GET /api/tools/libreoffice/status`
 
 ## 7. 测试
 
@@ -117,13 +129,14 @@ npm run dev
 python tests/test_smart_excel_compare.py
 python tests/test_smart_word_tables.py
 python tests/test_smart_regressions.py
+python tests/test_libreoffice.py
 ```
 
 真实招标文件验收请使用脱敏副本，并保留原件只读备份。
 
 ## 8. 数据与隐私
 
-- 上传文件和检测任务会写入 `backend/storage/`。
+- 上传文件和检测任务保存在后端机器的 `backend/storage/jobs/<任务ID>/`，试运行渲染的 PDF 和页面报告保存在任务的 `trial/` 子目录，失败时也可能保留部分渲染文件。
 - 该目录仅用于本机运行，不建议同步到公共网盘或提交到代码仓库。
 - 项目不应直接覆盖原始招标文件或原始候选文件；正式使用前请先用副本验证。
 - 如果处理商业秘密，请在公司授权的电脑和存储位置运行，并按公司数据安全要求管理备份与访问权限。

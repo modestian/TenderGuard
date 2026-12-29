@@ -897,6 +897,13 @@ table.xlsrow td.xreview{background:#fbf6e9;border-color:#d9c49a}
     out = [f"<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Excel 智能比对报告</title><style>{css}</style></head><body><div class='wrap'>"]
     out.append('<h1>投标工作簿智能比对报告</h1>')
     out.append(f"<div class='sub'>招标模板：{e(str(result.get('tender_file','')))} ｜ 我方工作簿：{e(str(result.get('bid_file','')))} ｜ 生成时间：{e(str(result.get('generated_at','')))}</div>")
+    if trial := result.get('trial'):
+        if 'error' in trial:
+            out.append('<p>页面对照失败：' + e(trial['error']) + '</p>')
+        else:
+            visual = trial['summary']
+            out.append(f"<p>另见 LibreOffice 页面对照报告。配对 {visual['paired']} 页，"
+                       f"人工复核 {visual['manual_review']} 条，提示 {visual['info']} 条。未计入结构检测统计。</p>")
     s = result['summary']
     out.append("<div class='cards'>")
     for label, key, cls in [('模板工作表', 'template_sections', ''), ('已匹配', 'matched_sections', ''),
