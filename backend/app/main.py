@@ -70,6 +70,38 @@ def validate_job_id(job_id:str):
 def create_smart_job():
     return {"job_id": uuid.uuid4().hex[:12]}
 
+@app.get("/api/smart/recent-jobs")
+def get_recent_jobs(limit:int=3):
+    limit=max(1,min(20,limit))
+    items=[]
+    if JOBS.exists():
+        for folder in JOBS.iterdir():
+            if not folder.is_dir(): continue
+            state_path=folder/"state.json"
+            if not state_path.is_file() or not (folder/"smart_report.json").is_file():
+                continue
+            try:
+                state=json.loads(state_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if state.get("status")!="completed": continue
+            finished=state.get("finished_at") or state.get("updated_at") or state_path.stat().st_mtime
+            bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
+            ext=Path(state.get("tender_file") or "").suffix.lower()
+            items.append({
+                "job_id": state.get("job_id") or folder.name,
+                "tender_file": state.get("tender_file") or "",
+                "bid_file": state.get("bid_file") or "、".join(bid_files),
+                "bid_files": bid_files,
+                "status": state.get("overall_status") or "",
+                "summary": state.get("summary") or {},
+                "finished_at": float(finished),
+                "has_trial": (folder/"trial"/"smart_report.json").is_file(),
+                "kind": "excel" if ext==".xlsx" else "docx",
+            })
+    items.sort(key=lambda item: item["finished_at"] or 0, reverse=True)
+    return {"items": items[:limit]}
+
 
 @app.get("/api/smart/jobs/{job_id}")
 def get_smart_job(job_id:str):

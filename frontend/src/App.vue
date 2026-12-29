@@ -20,6 +20,7 @@ const smartProgress=reactive({percent:0,message:"",elapsed:0,indeterminate:true}
 let progressTimer:ReturnType<typeof setInterval>|undefined,progressTicker:ReturnType<typeof setInterval>|undefined;
 let progressRun=0,progressPolling=false,progressStartedAt=0;
 const trialEnabled=ref(false),trialResult=ref<any>(null),structureError=ref("");
+const recentJobs=ref<any[]>([]),recentLoading=ref(false);
 const smartDrag=ref<"tender"|"bid"|"">("");
 const alignedSections=computed(()=>((smartResult.value?.sections||[]) as any[]).filter(s=>s.status!=="extra"));
 const activeAlignedId=ref("");
@@ -51,27 +52,60 @@ const previewRows=computed(()=>{
  }
  return groups
 })
-let previousView:typeof activeView.value="home",previousY=0
+type View="home"|"compare"|"risks"|"visual"
+const VIEWS:View[]=["home","compare","risks","visual"]
+let previousView:View="home",previousY=0
+function isView(value:unknown):value is View{return typeof value==="string"&&VIEWS.includes(value as View);}
+function syncHistoryState(view:View=activeView.value){
+ if(window.history.state&&typeof window.history.state==="object")window.history.replaceState({...window.history.state,view},"");
+}
+function applyView(view:View,opts:{scroll?:boolean;record?:boolean}={}){
+ if((view==="compare"||view==="risks")&&!smartResult.value)return false;
+ if(view==="visual"&&!trialResult.value)return false;
+ if(view==="visual"&&activeView.value!=="visual"){
+  previousView=activeView.value;
+  previousY=window.scrollY;
+ }
+ activeView.value=view;
+ if(opts.record!==false)window.history.pushState({view,internal:true},"");
+ syncHistoryState(view);
+ if(opts.scroll!==false){
+  nextTick(()=>{
+   window.scrollTo({top:0,behavior:"smooth"});
+   if(view==="compare")syncActiveAligned();
+  });
+ }else if(view==="compare"){
+  nextTick(syncActiveAligned);
+ }
+ return true;
+}
 function previewRisk(id:string,j:number){
  wordPreview.value?.open(id,j)
  goView("visual")
 }
 function returnFromPreview(){
- activeView.value=previousView
- nextTick(()=>window.scrollTo(0,previousY))
-}
-function goView(view:"home"|"compare"|"risks"|"visual"){
- if((view==="compare"||view==="risks")&&!smartResult.value)return;
- if(view==="visual"&&!trialResult.value)return;
- if(view==="visual"&&activeView.value!=="visual"){
-  previousView=activeView.value
-  previousY=window.scrollY
+ if(window.history.state?.internal&&window.history.state?.view==="visual"){
+  window.history.back();
+  return;
  }
- activeView.value=view;
+ if(!applyView(previousView,{record:false,scroll:false}))return;
+ nextTick(()=>window.scrollTo(0,previousY));
+}
+function onPopState(event:PopStateEvent){
+ const view=event.state?.view;
+ if(!isView(view))return;
+ if(!applyView(view,{record:false,scroll:false}))return;
  nextTick(()=>{
-  window.scrollTo({top:0,behavior:"smooth"});
   if(view==="compare")syncActiveAligned();
+  if(view===previousView)window.scrollTo(0,previousY);
  });
+}
+function goView(view:View){
+ if(view===activeView.value){
+  nextTick(()=>{window.scrollTo({top:0,behavior:"smooth"});if(view==="compare")syncActiveAligned();});
+  return;
+ }
+ applyView(view);
 }
 const statusMeta:Record<string,{label:string;type:any;hint:string}>={
  critical:{label:"严重风险",type:"danger",hint:"发现可能导致废标的固定内容改动，请立即逐项核对。"},
@@ -99,10 +133,51 @@ function clearReport(){
  smartResult.value=null;trialResult.value=null;structureError.value="";
  smartJobId.value="";
  smartError.value="";
+ setJobParam("");
+}
+function setJobParam(jobId:string){
+ const url=new URL(window.location.href);
+ if(jobId)url.searchParams.set("job",jobId);else url.searchParams.delete("job");
+ const target=url.pathname+url.search+url.hash;
+ const current=window.location.pathname+window.location.search+window.location.hash;
+ if(target!==current)window.history.replaceState(window.history.state,"",target);
 }
 function formatElapsed(seconds:number){
  const total=Math.max(0,Math.floor(seconds));
  return total<60?total+" 秒":Math.floor(total/60)+" 分 "+String(total%60).padStart(2,"0")+" 秒";
+}
+function formatTime(ts:number){
+ if(!ts)return "";
+ const d=new Date(ts*1000);
+ if(Number.isNaN(d.getTime()))return "";
+ const pad=(n:number)=>String(n).padStart(2,"0");
+ return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+async function loadRecentJobs(){
+ recentLoading.value=true;
+ try{
+  const {data}=await api.get("/smart/recent-jobs",{params:{limit:3},timeout:5000});
+  recentJobs.value=Array.isArray(data?.items)?data.items:[];
+ }catch{/* 保留上一次列表 */}
+ finally{recentLoading.value=false;}
+}
+async function openRecent(job:any){
+ if(smartBusy.value||!job?.job_id)return;
+ const run=++restoreRun;
+ smartBusy.value=true;clearReport();resetProgress("正在加载最近检测结果…");
+ try{
+  setJobParam(job.job_id);
+  const {data}=await api.get(`/smart/report/${job.job_id}`,{timeout:30000});
+  if(run!==restoreRun)return;
+  await applyJobResult(job.job_id,data);
+ }catch(e:any){
+  if(run!==restoreRun)return;
+  const detail=e?.response?.data?.detail;
+  smartError.value=typeof detail==="string"?detail:e.message||"加载最近检测结果失败";
+  setJobParam("");
+ }finally{
+  if(run===restoreRun)smartBusy.value=false;
+ }
 }
 function stopProgressPolling(){
  progressRun++;progressPolling=false;
@@ -179,6 +254,7 @@ async function startSmartDetect(){
   if(trialEnabled.value)fd.append("trial","true");
   if(jobId){
    fd.append("job_id",jobId);
+   setJobParam(jobId);
    smartProgress.message="正在上传文件…";
    startProgressPolling(jobId);
   }else{
@@ -201,7 +277,7 @@ async function startSmartDetect(){
  }catch(e:any){
   const detail=e?.response?.data?.detail;
   smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"智能检测失败");
- }finally{stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;}
+ }finally{stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;void loadRecentJobs();}
 }
 async function initializeReport(){
  stackSheets.value=isExcel.value&&alignedSections.value.some(s=>s.rows?.some((r:any)=>r.cols>=8));
@@ -213,7 +289,89 @@ async function initializeReport(){
  window.scrollTo({top:0});
  syncActiveAligned();
 }
-function resetSmart(){smartTender.value=null;smartBids.value=[];clearReport();resetProgress();activeAlignedId.value="";activeView.value="home";}
+async function fetchTrialReport(jobId:string){
+ try{
+  const {data}=await api.get(`/smart/report/${jobId}`,{params:{trial:true},timeout:30000});
+  return data?.kind==="visual"?data:null;
+ }catch{return null;}
+}
+async function applyJobResult(jobId:string,result:any){
+ structureError.value=result?.error||"";
+ smartResult.value=structureError.value?null:result;
+ smartJobId.value=jobId;
+ trialResult.value=await fetchTrialReport(jobId);
+ smartProgress.percent=100;smartProgress.message="检测完成";smartProgress.indeterminate=false;
+ if(structureError.value){
+  smartError.value="结构检测未完成："+structureError.value+(trialResult.value?"。可手动打开「页面对照」。":"");
+ }
+ if(smartResult.value){
+  activeView.value="compare";
+  await initializeReport();
+ }else if(trialResult.value){
+  activeView.value="visual";
+ }else{
+  activeView.value="home";
+ }
+ syncHistoryState();
+}
+let restoreRun=0;
+async function restoreJobFromUrl(){
+ const jobId=new URL(window.location.href).searchParams.get("job")||"";
+ if(!/^[a-f0-9]{12}$/.test(jobId))return;
+ const run=++restoreRun;
+ try{
+  const {data}=await api.get(`/smart/report/${jobId}`,{timeout:30000});
+  if(run!==restoreRun)return;
+  await applyJobResult(jobId,data);
+  return;
+ }catch(e:any){
+  if(run!==restoreRun||e?.response?.status!==404)return;
+ }
+ let state:any;
+ try{state=(await api.get(`/smart/jobs/${jobId}`,{timeout:5000})).data;}catch{return;}
+ if(run!==restoreRun)return;
+ if(state?.status==="running"||state?.status==="queued"){
+  smartBusy.value=true;
+  startProgressPolling(jobId);
+  smartProgress.percent=Math.max(0,Math.min(99,Number(state.progress)||0));
+  if(state.message)smartProgress.message=state.message;
+  smartProgress.indeterminate=!smartProgress.percent;
+  try{
+   while(run===restoreRun&&smartBusy.value){
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    if(run!==restoreRun||!smartBusy.value)return;
+    const {data}=await api.get(`/smart/jobs/${jobId}`,{timeout:5000});
+    if(data.status==="completed"){
+     stopProgressPolling();
+     const rep=await api.get(`/smart/report/${jobId}`,{timeout:30000});
+     smartBusy.value=false;
+     await applyJobResult(jobId,rep.data);
+     return;
+    }
+    if(data.status==="failed"){
+     stopProgressPolling();
+     smartBusy.value=false;
+     smartError.value=data.error||"智能检测失败";
+     setJobParam("");
+     return;
+    }
+   }
+  }catch(e:any){
+   smartError.value=e?.message||"恢复任务状态失败";
+  }finally{
+   if(run===restoreRun){
+    stopProgressPolling();
+    smartBusy.value=false;
+   }
+  }
+  return;
+ }
+ if(state?.status==="failed"){
+  smartError.value=state.error||"智能检测失败";
+  setJobParam("");
+ }
+}
+function resetSmart(){smartTender.value=null;smartBids.value=[];clearReport();resetProgress();activeAlignedId.value="";activeView.value="home";syncHistoryState("home");}
 async function loadOfficeStatus(){
  if(officeStatusLoading.value)return;
  officeStatusLoading.value=true;
@@ -289,8 +447,29 @@ watch(activeAlignedId,()=>{
   else if(ir.bottom>lr.bottom)list.scrollTop+=ir.bottom-lr.bottom+8;
  });
 });
-onMounted(()=>{window.addEventListener("scroll",onAlignedScroll,{passive:true});loadOfficeStatus();});
-onUnmounted(()=>{window.removeEventListener("scroll",onAlignedScroll);if(scrollRaf)cancelAnimationFrame(scrollRaf);stopProgressPolling();});
+function onBeforeUnload(event:BeforeUnloadEvent){
+ if(!smartBusy.value)return;
+ event.preventDefault();
+ event.returnValue="";
+}
+onMounted(()=>{
+ window.addEventListener("scroll",onAlignedScroll,{passive:true});
+ window.addEventListener("popstate",onPopState);
+ window.addEventListener("beforeunload",onBeforeUnload);
+ window.history.replaceState({...window.history.state,view:activeView.value},"");
+ window.history.pushState({view:activeView.value,internal:true},"");
+ loadOfficeStatus();
+ void loadRecentJobs();
+ void restoreJobFromUrl();
+});
+onUnmounted(()=>{
+ window.removeEventListener("scroll",onAlignedScroll);
+ window.removeEventListener("popstate",onPopState);
+ window.removeEventListener("beforeunload",onBeforeUnload);
+ if(scrollRaf)cancelAnimationFrame(scrollRaf);
+ restoreRun++;
+ stopProgressPolling();
+});
 function rowClass(r:any){return `row-${r.status||r.type}`;}
 function sheetGridStyle(r:any){
  const weights:number[]=Array.isArray(r.col_weights)&&r.col_weights.length?r.col_weights:Array.from({length:Number(r.cols)||1},()=>1);
@@ -393,6 +572,24 @@ function assetUrl(url:string){return url;}
      <p v-if="trialEnabled" class="smart-progress-note">启用 LibreOffice 页面对照时，大文件或多分册可能需要十分钟以上，请保持页面和后端运行。</p>
     </div>
    </div>
+   <section v-if="recentJobs.length" class="recent-jobs">
+    <div class="recent-head"><h2>最近检测</h2><small>本地保留最近 3 次结果，点击直接查看</small></div>
+    <div class="recent-list">
+     <button v-for="job in recentJobs" :key="job.job_id" type="button" class="recent-item" :disabled="smartBusy" @click="openRecent(job)">
+      <div class="recent-main">
+       <b :title="job.tender_file">{{job.tender_file}}</b>
+       <span :title="job.bid_file">↔ {{job.bid_file}}</span>
+      </div>
+      <div class="recent-meta">
+       <el-tag size="small" :type="statusMeta[job.status]?.type">{{statusMeta[job.status]?.label||cnStatus(job.status)}}</el-tag>
+       <em v-if="job.summary?.critical" class="crit">严重 {{job.summary.critical}}</em>
+       <em v-if="job.summary?.manual_review" class="warn">复核 {{job.summary.manual_review}}</em>
+       <small v-if="job.has_trial" class="trial">含页面对照</small>
+       <time>{{formatTime(job.finished_at)}}</time>
+      </div>
+     </button>
+    </div>
+   </section>
    <section class="scope">
     <h2>检测范围</h2>
     <div class="formats">
