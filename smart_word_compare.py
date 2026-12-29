@@ -1295,7 +1295,7 @@ def compare_table_rows(tb, bb, with_rows=False):
                 snippet = ' | '.join(x for x in trow if x)[:90]
                 findings.append({
                     'severity': 'critical', 'rule_id': 'TABLE_ROW_OR_HEADER_CHANGED',
-                    'location': f'table_row:{ti + 1}',
+                    'location': f'table_row:{ti + 1}', 'row_index': len(detail_rows),
                     'message': f'表格固定行缺失或被修改：{snippet}',
                 })
                 note = '我方表格中缺少该行或固定内容不匹配'
@@ -1365,6 +1365,8 @@ def compare_table_rows(tb, bb, with_rows=False):
                 b_kinds[c['start']] = owner
             else:
                 b_kinds[c['start']] = 'review' if normalize(c['text']) else 'empty'
+        for finding in row_findings:
+            finding['row_index'] = len(detail_rows)
         row_status = 'critical' if any(f['severity'] == 'critical' for f in row_findings) else 'review' if row_findings else ('filled' if any(v == 'fill' for v in t_kinds.values()) else 'unchanged')
         detail_rows.append({
             'type': 'table_row', 'row': ti + 1, 'cols': ncols, 'col_weights': weights,
@@ -1646,12 +1648,14 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 missing_tables += 1
                 findings.append({
                     'severity': 'critical',
-                    'rule_id': 'TEMPLATE_TABLE_MISSING',
+                    'rule_id': 'TEMPLATE_TABLE_MISSING', 'row_index': len(rows),
                     'message': f'模板中的表格（{tb.get("nr", 0)}行×{tb.get("nc", 0)}列）在我方对应章节中未找到。',
                 })
                 add_row(rows, 'table_missing', t=tb.get('rows', []), md=tb.get('nr', 0), nd=tb.get('nc', 0), status='missing')
                 continue
             t_findings, t_fills, t_rows = compare_table_rows(tb, bb, with_rows=True)
+            for finding in t_findings:
+                finding['row_index'] += len(rows)
             findings.extend(t_findings)
             fills += t_fills
             t_meaningful = len(_meaningful_rows(tb.get('rows', [])))
@@ -1660,7 +1664,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             if structure_changed:
                 findings.append({
                     'severity': 'manual_review',
-                    'rule_id': 'TABLE_STRUCTURE_CHANGED',
+                    'rule_id': 'TABLE_STRUCTURE_CHANGED', 'row_index': len(rows),
                     'message': f'表格行列数与模板不同：模板有效 {t_meaningful}行×{tb.get("nc")}列 → 我方有效 {b_meaningful}行×{bb.get("nc")}列，请核对是否仅因填写/增补行。',
                 })
             rows.extend(t_rows)
@@ -1689,7 +1693,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 add_extra = next((p['text'] for p in parsed['b_parts'] if p['kind'] == 'extra'), '')
                 findings.append({
                     'severity': 'manual_review',
-                    'rule_id': 'PARAGRAPH_EXTRA_TEXT',
+                    'rule_id': 'PARAGRAPH_EXTRA_TEXT', 'row_index': len(rows),
                     'message': f'段落固定文字之外新增了内容："{add_extra[:80]}"（模板：{t_text[:60]}）',
                 })
             if t_norm == bb.get('norm', ''):
@@ -1702,7 +1706,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 add_row(rows, 'pair', t=t_text, b=b_text, status='filled', note='按模板填写', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
             diffs = compare_formats(tb.get('fmt', {}), bb.get('fmt', {}))
             if diffs and t_norm == bb.get('norm', ''):
-                format_changes.append({'text': t_text[:40], 'fields': diffs})
+                format_changes.append({'text': t_text[:40], 'fields': diffs, 'row_index': len(rows) - 1})
             continue
 
         if bb is not None:
@@ -1710,7 +1714,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             missing_segs = [s for s in segs if s not in bb.get('norm', '')]
             findings.append({
                 'severity': 'critical',
-                'rule_id': 'FIXED_TEXT_CHANGED',
+                'rule_id': 'FIXED_TEXT_CHANGED', 'row_index': len(rows),
                 'message': f'固定文字被修改："{t_text[:80]}" → "{bb.get("text", "")[:80]}"',
                 'detail': {'missing_fixed_text': missing_segs[:6]} if missing_segs else None,
             })
@@ -1718,7 +1722,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             add_row(rows, 'pair', t=t_text, b=bb.get('text', ''), status='changed', note='固定文字被改', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
             diffs = compare_formats(tb.get('fmt', {}), bb.get('fmt', {}))
             if diffs:
-                format_changes.append({'text': t_text[:40], 'fields': diffs})
+                format_changes.append({'text': t_text[:40], 'fields': diffs, 'row_index': len(rows) - 1})
             continue
 
         # Template paragraph missing
@@ -1726,14 +1730,14 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
         if is_short_heading:
             findings.append({
                 'severity': 'manual_review',
-                'rule_id': 'TEMPLATE_ITEM_REWRITTEN',
+                'rule_id': 'TEMPLATE_ITEM_REWRITTEN', 'row_index': len(rows),
                 'message': f'模板条目未直接保留（可能被改写或展开）："{t_text[:60]}"',
             })
             add_row(rows, 'missing', t=t_text, status='missing', note='条目被改写/展开')
         else:
             findings.append({
                 'severity': 'critical',
-                'rule_id': 'TEMPLATE_TEXT_MISSING',
+                'rule_id': 'TEMPLATE_TEXT_MISSING', 'row_index': len(rows),
                 'message': f'模板固定内容在我方文件中缺失："{t_text[:90]}"',
             })
             add_row(rows, 'missing', t=t_text, status='missing', note='固定内容缺失')
@@ -1758,7 +1762,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
         sample = '；'.join(f'{c["text"]}({",".join(c["fields"])})' for c in format_changes[:3])
         findings.append({
             'severity': 'manual_review',
-            'rule_id': 'FORMAT_OR_LAYOUT_CHANGED',
+            'rule_id': 'FORMAT_OR_LAYOUT_CHANGED', 'row_index': format_changes[0]['row_index'],
             'message': f'检测到 {len(format_changes)} 处段落排版属性（字体/字号/缩进/行距/对齐）与模板不同：{sample}',
         })
     if b_images > t_images:
@@ -2062,9 +2066,10 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
             'rows': res['rows'],
         }
         sections.append(sec_out)
-        for f in res['findings']:
+        for finding_index, f in enumerate(res['findings']):
             item = dict(f)
             item['source_file'] = sec_out['source_file']
+            item['finding_index'] = finding_index
             item['section_id'] = sec_id
             item['section_title'] = title
             item['section_index'] = idx + 1
@@ -2095,9 +2100,10 @@ def analyze_volumes(tender_path, paths, asset_dir=None, asset_prefix='', names=N
             'rows': res['rows'],
         }
         sections.append(sec_out)
-        for f in res['findings']:
+        for finding_index, f in enumerate(res['findings']):
             item = dict(f)
             item['source_file'] = sec_out['source_file']
+            item['finding_index'] = finding_index
             item['section_id'] = sec_id
             item['section_title'] = b_sec['title']
             item['section_index'] = sec_idx
@@ -2214,8 +2220,8 @@ table.rowtbl{margin-top:2px}
             out.append('<p>页面对照失败：' + e(trial['error']) + '</p>')
         else:
             visual = trial['summary']
-            out.append(f"<p>另见 LibreOffice 页面对照报告。配对 {visual['paired']} 页，"
-                       f"人工复核 {visual['manual_review']} 条，提示 {visual['info']} 条。未计入结构检测统计。</p>")
+            out.append(f"<p>LibreOffice 原页复核可查看模板 {visual['template_pages']} 页、"
+                       f"投标文件 {visual['bid_pages']} 页。请在工作台点击风险查看对应原页。</p>")
     s = result['summary']
     out.append("<div class='cards'>")
     for label, key, cls in [('模板章节', 'template_sections', ''), ('已匹配', 'matched_sections', ''),

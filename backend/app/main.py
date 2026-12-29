@@ -156,9 +156,14 @@ def compare_documents(job_id, sources, filenames, trial):
                 fraction = max(0.0, min(1.0, fraction))
                 report_progress(job_id, 68 + 30*fraction, message, "compare")
 
-            report_progress(job_id, 68, "开始页面配对与差异标注…", "compare")
-            report = page_compare.compare_pages(paths, filenames, f"/api/smart/page/{job_id}", progress=page_progress)
-            save_report(target, report, page_compare.render_html)
+            if word:
+                from . import word_preview
+                report = word_preview.build_preview(paths, filenames, f"/api/smart/page/{job_id}", original, page_progress)
+                save_report(target, report, word_preview.render_html)
+            else:
+                report_progress(job_id, 68, "开始页面配对与差异标注…", "compare")
+                report = page_compare.compare_pages(paths, filenames, f"/api/smart/page/{job_id}", progress=page_progress)
+                save_report(target, report, page_compare.render_html)
             visual = report
             original["trial"] = {"mode":"visual", "summary":report["summary"]}
         except Exception as exc:
