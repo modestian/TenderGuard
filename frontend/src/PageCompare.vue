@@ -85,7 +85,7 @@ async function locate(f:Finding,fromPage=false){
 <template>
 <section class="visual">
  <div class="tools">
-  <div v-if="pairs.length>1" class="group">
+  <div v-if="pairs.length>1" class="group pager">
    <button :disabled="index===0" aria-label="上一组" @click="move(index-1)">‹</button>
    <select aria-label="选择对照页" :value="index" @change="move(Number(($event.target as HTMLSelectElement).value))">
     <option v-for="(p,i) in pairs" :key="p.id" :value="i">
@@ -164,7 +164,8 @@ async function locate(f:Finding,fromPage=false){
 <style scoped>
 .visual{border:1px solid var(--border);border-radius:8px;background:#fff;color:#243954;overflow:hidden}
 .tools,.group,.caption,.legend,.steps,.entry b{display:flex;align-items:center}
-.tools{gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border);font-size:13px}
+.tools{position:relative;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border);font-size:13px}
+.tools>.pager{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)}
 .tools>b,.legend b{font-size:15px}
 .score{margin-right:auto;color:#64758c}
 .score.weak{color:#a45310}
@@ -176,7 +177,7 @@ button:disabled{color:#adb8c9;cursor:default}
 .group button:enabled:hover,.group button[aria-pressed=true],.steps button:enabled:hover{background:#ebf2ff;color:#2056c7}
 .tools input{vertical-align:middle;accent-color:#2056c7}
 .tools a{color:#2056c7;text-decoration:none}
-.workspace{display:grid;grid-template-columns:minmax(0,1fr) 282px;height:clamp(470px,calc(100dvh - var(--header) - 116px),1320px)}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 282px;height:clamp(470px,calc(100dvh - var(--header) - 116px),1320px);margin-top:10px}
 .stage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:1px;background:#d6dfeb;min-height:0}
 .stage.stacked{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr))}
 .column{display:flex;flex-direction:column;min-height:0;background:#e8edf4}
@@ -212,6 +213,7 @@ aside{display:flex;flex-direction:column;border-left:1px solid var(--border);min
  aside{height:38dvh;border-left:0}
  .note{display:none}
  .tools{gap:6px;padding:8px}
+ .tools>.pager{position:static;transform:none}
 }
 @media(max-width:680px){
  .stage{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr))}

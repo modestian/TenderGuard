@@ -190,6 +190,36 @@ class TrialTests(unittest.TestCase):
         self.assertIn("文字变化", self.client.get(data["html_url"]+"?trial=true").text)
         self.assertGreater(data["result"]["summary"]["fill_count"],0)
 
+    def test_word_risk_pages_are_independent_and_scoped_to_volume(self):
+        import pymupdf
+        from backend.app.word_preview import build_preview, render_html
+        paths = []
+        for i, pages in enumerate([
+            ["Cover", "Section Alpha", "Original clause", "Section Beta"],
+            ["Changed clause"], ["Section Alpha", "Changed clause"],
+        ]):
+            path = self.root / f"{i}.pdf"
+            with pymupdf.open() as doc:
+                for text in pages:
+                    doc.new_page().insert_text((50, 50), text)
+                doc.save(path)
+            paths.append(path)
+        section = dict(id="a", title="Section Alpha", template_title="Section Alpha",
+                       bid_title="Section Alpha", source_file="second.docx",
+                       rows=[dict(t="Original clause", b="Changed clause")],
+                       findings=[dict(message="<test>", row_index=0)])
+        missing = dict(section, id="b", template_title="Section Beta", bid_title="",
+                       source_file="", rows=[], findings=[dict(message="missing")])
+        report = build_preview(paths, ["template.docx", "first.docx", "second.docx"],
+                               "/pages", dict(sections=[section, missing]), lambda *_: None)
+        changed, absent = report["sections"]
+        self.assertEqual(changed["left"]["page"], 3)
+        self.assertEqual(changed["right"]["document"], 2)
+        self.assertEqual(changed["right"]["page"], 2)
+        self.assertEqual(absent["left"]["page"], 4)
+        self.assertIsNone(absent["right"])
+        self.assertIn("&lt;test&gt;", render_html(report))
+
     def test_reordered_volumes_insert_and_identical_pages(self):
         import pymupdf
         from backend.app.page_compare import compare_pages, render_html
@@ -281,7 +311,8 @@ class TrialTests(unittest.TestCase):
             data = self.client.post("/api/smart/word-detect",files=files,data={"trial":"true"}).json()
         self.assertEqual(data["result"]["status"],"unavailable")
         self.assertTrue(data["result"]["error"])
-        self.assertEqual(data["trial_result"]["summary"]["paired"],1)
+        self.assertEqual(data["trial_result"]["sections"], [])
+        self.assertEqual(len(data["trial_result"]["documents"]), 2)
 
     @unittest.skipUnless(lo.find_libreoffice(), "需要 LibreOffice")
     def test_real_excel(self):
@@ -310,8 +341,8 @@ class TrialTests(unittest.TestCase):
         report = data["trial_result"]
         self.assertEqual(data["result"]["summary"]["matched_sections"], 2)
         self.assertEqual(report["summary"]["bid_pages"], 2)
-        self.assertEqual({s["right"]["file"] for s in report["sections"] if s["right"]}, {"1.docx","2.docx"})
-        self.assertEqual(report["summary"]["paired"], 1)
+        self.assertEqual({s["right"]["document"] for s in report["sections"]}, {1, 2})
+        self.assertTrue(all(s["left"]["page"] == s["right"]["page"] == 1 for s in report["sections"]))
 
 
 if __name__ == "__main__":

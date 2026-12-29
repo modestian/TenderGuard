@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import WordPreview from "./WordPreview.vue";
 import PageCompare from "./PageCompare.vue";
 import axios from "axios";
 const uploads=computed(()=>[
@@ -37,8 +38,35 @@ const stackSheets=ref(false);
 const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
 const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在定位模板章节并核对投标文件，大文件可能需要几分钟…");
 function fileKind(file:File|null){return file&&file.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx";}
+const wordPreview=ref<InstanceType<typeof WordPreview>>()
+const hasPreview=computed(()=>trialResult.value?.mode==="word_preview")
+const previewRows=computed(()=>{
+ const groups=new Map<string,{finding:any,index:number}[]>()
+ if(hasPreview.value)for(const sec of alignedSections.value){
+  sec.findings.forEach((finding:any,index:number)=>{
+   const key=sec.id+"/"+(finding.row_index??"section")
+   if(!groups.has(key))groups.set(key,[])
+   groups.get(key)!.push({finding,index})
+  })
+ }
+ return groups
+})
+let previousView:typeof activeView.value="home",previousY=0
+function previewRisk(id:string,j:number){
+ wordPreview.value?.open(id,j)
+ goView("visual")
+}
+function returnFromPreview(){
+ activeView.value=previousView
+ nextTick(()=>window.scrollTo(0,previousY))
+}
 function goView(view:"home"|"compare"|"risks"|"visual"){
  if((view==="compare"||view==="risks")&&!smartResult.value)return;
+ if(view==="visual"&&!trialResult.value)return;
+ if(view==="visual"&&activeView.value!=="visual"){
+  previousView=activeView.value
+  previousY=window.scrollY
+ }
  activeView.value=view;
  nextTick(()=>{
   window.scrollTo({top:0,behavior:"smooth"});
@@ -154,7 +182,7 @@ async function startSmartDetect(){
    smartProgress.message="正在上传文件…";
    startProgressPolling(jobId);
   }else{
-   smartProgress.message=trialEnabled.value?"正在检测原件、调用 LibreOffice 渲染并比对页面，请稍候…":smartLoadingText.value;
+   smartProgress.message=trialEnabled.value?"正在检测原件、调用 LibreOffice 渲染页面，请稍候…":smartLoadingText.value;
   }
   const endpoint=fileKind(smartTender.value)==="xlsx"?"/smart/excel-detect":"/smart/word-detect";
   const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?3600000:600000});
@@ -293,7 +321,7 @@ function assetUrl(url:string){return url;}
     <button class="nav-item" :class="{active:activeView==='home'}" @click="goView('home')">智能检测</button>
     <button class="nav-item" :class="{active:activeView==='compare'}" :disabled="!smartResult" @click="goView('compare')">{{isExcel?"工作表对照":"章节对照"}}</button>
     <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单<em v-if="smartResult?.summary?.critical" class="crit">{{smartResult.summary.critical}}</em><em v-else-if="smartResult" class="warn">{{smartResult.findings?.length||0}}</em></button>
-    <button class="nav-item" :class="{active:activeView==='visual'}" @click="goView('visual')">页面对照</button>
+    <button class="nav-item" :class="{active:activeView==='visual'}" :disabled="!trialResult" @click="goView('visual')">页面对照</button>
    </nav>
    <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>本地工作台</span>
   </div>
@@ -301,15 +329,8 @@ function assetUrl(url:string){return url;}
  <main>
   <el-alert v-if="smartResult?.trial?.error&&activeView!=='home'" type="warning" :closable="false" :title="'页面对照失败，已保留结构检测。'+smartResult.trial.error"/>
   <el-alert v-if="structureError&&activeView==='visual'" type="warning" :closable="false" :title="'结构检测未完成，仅显示渲染页。'+structureError"/>
-  <PageCompare v-if="trialResult" v-show="activeView==='visual'" :key="smartJobId" :report="trialResult" :job="smartJobId"/>
-  <section v-if="activeView==='visual'&&!trialResult" class="upload-home">
-   <div class="smart-head">
-    <h1>LibreOffice 页面对照</h1>
-    <p v-if="smartBusy">{{smartProgress.message||(trialEnabled?'正在渲染并比对页面…':'正在进行结构检测，请完成后再开启页面对照。')}} · 已用 {{formatElapsed(smartProgress.elapsed)}}</p>
-    <p v-else>对照模板与投标文件的实际排版，标注文字、图片与位置变化。请在智能检测中启用页面对照后开始检测。</p>
-    <el-button type="primary" :disabled="smartBusy" @click="trialEnabled=!!officeStatus?.available;goView('home')">前往智能检测</el-button>
-   </div>
-  </section>
+  <WordPreview v-if="hasPreview" ref="wordPreview" v-show="activeView==='visual'" :key="smartJobId" :report="trialResult" @back="returnFromPreview"/>
+  <PageCompare v-else-if="trialResult" v-show="activeView==='visual'" :key="smartJobId" :report="trialResult" :job="smartJobId"/>
   <template v-if="activeView==='home'">
   <section class="upload-home">
    <div class="smart-head">
@@ -350,7 +371,7 @@ function assetUrl(url:string){return url;}
     <el-alert v-if="smartError" :title="smartError" type="error" show-icon @close="smartError=''"/>
     <div class="trial-option">
      <el-checkbox v-model="trialEnabled" :disabled="smartBusy||!officeStatus?.available">LibreOffice 页面对照（试运行）</el-checkbox>
-     <span v-if="officeStatus?.available">额外渲染页面，耗时较长。检测后可从「页面对照」查看。</span>
+     <span v-if="officeStatus?.available">额外渲染耗时较长。Word 可点击章节风险查看原页，Excel 可查看打印页差异。</span>
      <span v-else>{{officeStatus?.message||"正在检查后端环境…"}} <button type="button" @click="loadOfficeStatus">重新检测</button></span>
     </div>
     <div class="smart-actions">
@@ -362,7 +383,7 @@ function assetUrl(url:string){return url;}
     </div>
     <div v-if="smartBusy" class="smart-loading" role="status" aria-live="polite">
      <div class="smart-progress-info">
-      <span>{{smartProgress.message||(trialEnabled?"正在检测原件、调用 LibreOffice 渲染并比对页面，请稍候…":smartLoadingText)}}</span>
+      <span>{{smartProgress.message||(trialEnabled?"正在检测原件、调用 LibreOffice 渲染页面，请稍候…":smartLoadingText)}}</span>
       <b v-if="smartProgress.percent>0">{{smartProgress.percent}}%</b>
       <small>已用 {{formatElapsed(smartProgress.elapsed)}}</small>
      </div>
@@ -401,6 +422,9 @@ function assetUrl(url:string){return url;}
        <span>{{String(sec.index).padStart(2,"0")}} · {{sec.title}}<small v-if="multiResult&&sec.source_file" class="source-file">{{sec.source_file}}</small></span>
        <el-tag size="small" :type="secStatusType[sec.status]">{{sec.status_label}}</el-tag>
       </div>
+      <button v-for="entry in previewRows.get(sec.id+'/section')" :key="'section-'+entry.index" class="preview-risk" @click="previewRisk(sec.id,entry.index)">
+       <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
+      </button>
       <template v-for="(r,ri) in sec.rows" :key="sec.id+'-'+ri">
        <div v-if="r.type==='pair'" class="aligned-row" :class="rowClass(r)">
         <div class="aligned-cell t">
@@ -475,6 +499,9 @@ function assetUrl(url:string){return url;}
          <span v-else class="empty">（我方无）</span>
         </div>
        </div>
+       <button v-for="entry in previewRows.get(sec.id+'/'+ri)" :key="'risk-'+entry.index" class="preview-risk" @click="previewRisk(sec.id,entry.index)">
+        <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
+       </button>
       </template>
      </template>
     </div>
@@ -525,6 +552,7 @@ function assetUrl(url:string){return url;}
      <div v-if="!smartResult.findings.length" class="clean">未发现需要提示的差异。</div>
      <div role="button" tabindex="0" @keydown.enter="gotoSection(f.section_id)" @keydown.space.prevent="gotoSection(f.section_id)" v-for="(f,j) in smartResult.findings" :key="j" class="risk-item" :class="f.severity" @click="gotoSection(f.section_id)">
       <div class="risk-top"><el-tag size="small" :type="sevType[f.severity]">{{sevLabel[f.severity]||cnStatus(f.severity)}}</el-tag><b>{{f.section_title}}</b></div>
+      <button v-if="hasPreview" type="button" class="open-page" @click.stop="previewRisk(f.section_id,f.finding_index)" @keydown.stop>查看原页</button>
       <p>{{f.message}}</p><small v-if="multiResult&&f.source_file" class="source-file">{{f.source_file}}</small>
       <small>第 {{f.section_index}} {{isExcel?"张表":"节"}} · {{ruleText(f.rule_id)}}</small>
      </div>
@@ -546,7 +574,8 @@ function assetUrl(url:string){return url;}
        </div>
       </div>
       <div v-if="expanded[sec.id]" class="sec-body">
-       <div v-for="(f,j) in sec.findings" :key="j" class="sec-finding" :class="f.severity">
+       <div v-for="(f,j) in sec.findings" :key="j" class="sec-finding" :class="f.severity" @click="hasPreview&&previewRisk(sec.id,j)">
+        <button v-if="hasPreview" class="open-page">查看原页</button>
         <el-tag size="small" :type="sevType[f.severity]">{{sevLabel[f.severity]||cnStatus(f.severity)}}</el-tag>
         <span>{{f.message}}</span>
         <code>{{ruleText(f.rule_id)}}</code>

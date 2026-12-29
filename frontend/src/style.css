@@ -342,3 +342,10 @@ footer{text-align:center;padding:24px 0 28px;line-height:1.6}
 .stack-sheets .sheet-row .aligned-cell.b::before,.sheet-row.wide-sheet .cell.b::before{content:"投标 " attr(data-row);color:#2056c7}
 .stack-sheets .sheet-row .aligned-cell.b,.sheet-row.wide-sheet .cell.b{border-top:1px dashed #dfe6ef}
 .stack-sheets .sheet-row .xcell,.sheet-row.wide-sheet .xcell{font-size:13px;font-variant-numeric:tabular-nums}
+
+.preview-risk,.open-page{background:var(--blue-soft);color:var(--blue);border:0;font:inherit;cursor:pointer}
+.preview-risk{display:block;width:100%;text-align:left;padding:7px 14px;line-height:1.6;font-size:12px;overflow-wrap:anywhere;color:var(--text)}
+.preview-risk b{color:var(--blue);margin-right:12px}
+.open-page{white-space:nowrap;padding:4px 8px;border-radius:4px;font-size:12px}
+.preview-risk:hover b,.open-page:hover{text-decoration:underline}
+.sec-finding:has(.open-page){cursor:pointer}
