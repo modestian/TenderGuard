@@ -1,0 +1,36 @@
+# API 参考
+
+本地后端默认地址为 `http://127.0.0.1:8000`，可打开 [OpenAPI 文档](http://127.0.0.1:8000/docs) 查看参数。前端使用相对路径 `/api`，开发时由 Vite 转发，部署时由 Nginx 转发。
+
+## 提交检测
+
+1. 需要轮询进度时，先调用 `POST /api/smart/jobs` 获取 `job_id`。也可以直接提交检测，由后端生成任务 ID。
+2. 使用 `multipart/form-data` 上传一份 `tender_file` 和对应的 `bid_file`。Word 多分册重复提交 `bid_file` 字段，Excel 只提交一份候选工作簿。每份文件上限 300 MB。
+3. 检测请求返回前，可用已有的 `job_id` 查询进度。完成后读取响应中的 `result`，或按任务 ID 获取 JSON 和 HTML 报告。
+
+## 接口列表
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/health` | 服务健康检查 |
+| `POST /api/smart/jobs` | 创建任务 ID，用于后续轮询进度 |
+| `GET /api/smart/jobs/{job_id}` | 查询任务状态、阶段、进度、耗时与错误 |
+| `GET /api/smart/recent-jobs` | 查询最近完成的检测任务摘要，默认 3 条，最多 20 条 |
+| `POST /api/smart/word-detect` | Word 智能检测。表单字段 `tender_file`、一个或多个 `bid_file`，可选 `trial=true`、`job_id` |
+| `POST /api/smart/excel-detect` | Excel 智能检测。表单字段 `tender_file`、`bid_file`，可选 `trial=true`、`job_id` |
+| `GET /api/smart/report/{job_id}` / `GET /api/smart/report/{job_id}/html` | 结构检测 JSON / HTML 报告。加 `?trial=true` 获取页面对照报告 |
+| `GET /api/smart/asset/{job_id}/{which}/{filename}` | 结构检测中的对齐图片资源 |
+| `GET /api/smart/trial/asset/{job_id}/{which}/{filename}` | 页面对照中的页面图片资源 |
+| `GET /api/smart/page/{job_id}/{document}/{number}.png` | 页面对照页面图。`document` 0 为模板、1 起为投标分册，页码从 1 开始 |
+| `GET /api/tools/libreoffice/status` | 检测本机 LibreOffice 是否可用及路径 |
+
+## 可选的页面报告
+
+提交 `trial=true` 后，`result.trial` 包含渲染摘要或失败原因。渲染成功时，响应包含 `trial_result`，其 `kind` 为 `visual`。
+
+- Word 的 `mode` 为 `word_preview`。`documents` 列出文件与页数，`sections` 按 `section_id` 和 `finding_index` 记录两侧页码及定位依据。无对应章节时相应侧为 `null`，无法可靠定位时 `page` 为 `null`。
+- Excel 的 `sections` 记录打印页配对，`findings` 记录页面差异和标注位置。
+
+Word 无法识别章节但成功渲染时，`result.status` 为 `unavailable`，仅支持手动浏览原页。
+
+[返回首页](../README.md) · [开发与测试](开发与测试.md)
