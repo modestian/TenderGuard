@@ -20,6 +20,23 @@ const index=ref(Math.max(0,pairs.findIndex(p=>p.score!==null&&p.score>=40)))
 const current=computed(()=>pairs[index.value])
 const selected=ref(0),zoom=ref(100),show=ref(true),filter=ref("all")
 const stage=ref<HTMLElement>(),list=ref<HTMLElement>()
+const stacked=ref<boolean|null>(null)
+const vertical=computed(()=>stacked.value??sides.some(side=>{
+ const page=current.value[side]
+ return page&&page.width>page.height
+}))
+const panes=()=>Array.from(stage.value?.querySelectorAll<HTMLElement>(".viewport")||[])
+function resetPosition(){for(const pane of panes())pane.scrollTo(0,0)}
+function sync(event:Event){
+ const source=event.currentTarget as HTMLElement
+ for(const pane of panes()){
+  if(pane===source)continue
+  const x=source.scrollLeft/Math.max(1,source.scrollWidth-source.clientWidth)*(pane.scrollWidth-pane.clientWidth)
+  const y=source.scrollTop/Math.max(1,source.scrollHeight-source.clientHeight)*(pane.scrollHeight-pane.clientHeight)
+  if(Math.abs(pane.scrollLeft-x)>1)pane.scrollLeft=x
+  if(Math.abs(pane.scrollTop-y)>1)pane.scrollTop=y
+ }
+}
 const failed=ref(new Set<string>())
 const filtered=computed(()=>filter.value==="all"?props.report.findings:props.report.findings.filter(f=>f.severity===filter.value))
 const items=computed(()=>filtered.value.filter(f=>f.section_id===current.value.id))
@@ -36,7 +53,7 @@ function step(direction:number){
  const target=all[(i+direction+all.length)%all.length]
  if(target.section_id!==current.value.id){
   index.value=target.section_id-1
-  stage.value?.scrollTo(0,0)
+  resetPosition()
  }
  locate(target)
 }
@@ -45,52 +62,66 @@ function position([x,y,w,h]:Rect){return {left:x+"%",top:y+"%",width:w+"%",heigh
 function move(i:number){
  index.value=i
  selected.value=0
- filter.value="all"
- stage.value?.scrollTo(0,0)
+ resetPosition()
  list.value?.scrollTo(0,0)
 }
 async function locate(f:Finding,fromPage=false){
  selected.value=f.id
  show.value=true
- if(fromPage)filter.value="all"
  await nextTick()
  const entry=list.value?.querySelector<HTMLElement>(".chosen")
  if(entry&&list.value)list.value.scrollTop=entry.offsetTop-list.value.clientHeight/2
- if(!fromPage)stage.value?.querySelector(".chosen")?.scrollIntoView({block:"center",inline:"center",behavior:"smooth"})
+ if(!fromPage){
+  const mark=stage.value?.querySelector<HTMLElement>(".chosen")
+  const pane=mark?.closest<HTMLElement>(".viewport")
+  if(mark&&pane){
+   pane.scrollTo({left:mark.offsetLeft+(mark.offsetWidth-pane.clientWidth)/2,
+                  top:mark.offsetTop+(mark.offsetHeight-pane.clientHeight)/2})
+  }
+ }
 }
 </script>
 
 <template>
 <section class="visual">
- <div class="heading">
-  <h2>LibreOffice 页面对照</h2>
-  <span>模板 {{summary.template_pages}} 页 · 投标 {{summary.bid_pages}} 页 · 已配对 {{summary.paired}} 组</span>
-  <b>复核 {{summary.manual_review}} · 提示 {{summary.info}}</b>
-  <a :href="'/api/smart/report/'+job+'/html?trial=true'" target="_blank" rel="noopener">完整页面报告 ↗</a>
- </div>
- <p>按可见内容匹配整份文件，包含封面、说明及正常填写。页面差异请人工复核，固定条款和公式请查看「风险清单」。</p>
  <div class="tools">
-  <button :disabled="index===0" @click="move(index-1)">上一组</button>
-  <select aria-label="选择对照页" :value="index" @change="move(Number(($event.target as HTMLSelectElement).value))">
-   <option v-for="(p,i) in pairs" :key="p.id" :value="i">
-    {{i+1}}. {{p.left?'模板 '+p.left.page+' 页':'—'}} ↔ {{pageName(p.right)}}（{{p.count}} 条）
-   </option>
-  </select>
-  <button :disabled="index>=pairs.length-1" @click="move(index+1)">下一组</button>
-  <span v-if="current.score!==null">匹配度 {{current.score}}%</span>
-  <button :disabled="zoom<=75" aria-label="缩小" @click="zoom-=25">−</button>
-  <button title="恢复适宽" @click="zoom=100">{{zoom}}%</button>
-  <button :disabled="zoom>=250" aria-label="放大" @click="zoom+=25">＋</button>
-  <label><input v-model="show" type="checkbox">显示标注</label>
+  <div v-if="pairs.length>1" class="group">
+   <button :disabled="index===0" aria-label="上一组" @click="move(index-1)">‹</button>
+   <select aria-label="选择对照页" :value="index" @change="move(Number(($event.target as HTMLSelectElement).value))">
+    <option v-for="(p,i) in pairs" :key="p.id" :value="i">
+     {{i+1}} / {{pairs.length}} 组 · {{p.left?.page??"—"}} ↔ {{p.right?.page??"—"}} 页 · {{p.count}} 条
+    </option>
+   </select>
+   <button :disabled="index>=pairs.length-1" aria-label="下一组" @click="move(index+1)">›</button>
+  </div>
+  <b v-else>页面对照</b>
+  <span class="score" :class="{weak:(current.score??0)<40}" :title="'模板 '+summary.template_pages+' 页，投标 '+summary.bid_pages+' 页，配对 '+summary.paired+' 组'">
+   {{current.score===null?'未配对':'匹配度 '+current.score+'%'}}
+  </span>
+  <div class="group layout">
+   <button :aria-pressed="!vertical" @click="stacked=false">左右</button>
+   <button :aria-pressed="vertical" @click="stacked=true">上下</button>
+  </div>
+  <div class="group">
+   <button :disabled="zoom<=75" aria-label="缩小" @click="zoom-=25">−</button>
+   <button title="恢复适宽" @click="zoom=100">{{zoom}}%</button>
+   <button :disabled="zoom>=250" aria-label="放大" @click="zoom+=25">＋</button>
+  </div>
+  <label><input v-model="show" type="checkbox"> 标注</label>
+  <a :href="'/api/smart/report/'+job+'/html?trial=true'" target="_blank" rel="noopener">页面报告 ↗</a>
  </div>
  <div class="workspace">
-  <div ref="stage" class="stage">
-   <div class="spread" :style="{width:zoom+'%'}">
+  <div ref="stage" class="stage" :class="{stacked:vertical}">
     <div v-for="side in sides" :key="side" class="column">
-     <div class="caption" :title="pageName(current[side])">{{side==='left'?'模板':'投标'}} · {{pageName(current[side])}}</div>
+     <div class="caption">
+      <b>{{side==='left'?'模板':'投标'}}</b>
+      <span :title="pageName(current[side])">{{current[side]?.file||'未配对'}}</span>
+      <small v-if="current[side]">第 {{current[side].page}} 页</small>
+     </div>
+     <div class="viewport" @scroll="sync">
      <template v-if="current[side]">
       <div v-if="failed.has(current[side].url)" class="empty">页面加载失败，请检查后端及任务文件。</div>
-      <div v-else class="paper" :style="{aspectRatio:current[side].width+'/'+current[side].height}">
+      <div v-else class="paper" :style="{width:zoom+'%',aspectRatio:current[side].width+'/'+current[side].height}">
        <img :key="current[side].url" :src="current[side].url" :alt="pageName(current[side])" @error="failed.add(current[side]!.url)">
        <template v-if="show">
         <template v-for="f in items" :key="f.id">
@@ -106,73 +137,88 @@ async function locate(f:Finding,fromPage=false){
   </div>
   <aside>
    <div class="legend">
-    <b>本组差异 · {{items.length}}</b>
+    <b>页面差异</b>
     <select v-model="filter" aria-label="筛选页面差异" @change="selected=0">
-     <option value="all">全部</option><option value="manual_review">仅复核</option><option value="info">仅提示</option>
+     <option value="all">全部 {{report.findings.length}}</option><option value="manual_review">复核 {{summary.manual_review}}</option><option value="info">提示 {{summary.info}}</option>
     </select>
    </div>
    <div class="steps">
-    <button :disabled="!filtered.length" @click="step(-1)">上一条</button>
-    <span>{{selectedIndex>=0?selectedIndex+1+' / ':'共 '}}{{filtered.length}} 条</span>
-    <button :disabled="!filtered.length" @click="step(1)">下一条</button>
+    <span>本组 {{items.length}} 条</span>
+    <button :disabled="!filtered.length" aria-label="上一条差异" title="上一条差异" @click="step(-1)">↑</button>
+    <span>{{selectedIndex>=0?selectedIndex+1:'–'}} / {{filtered.length}}</span>
+    <button :disabled="!filtered.length" aria-label="下一条差异" title="下一条差异" @click="step(1)">↓</button>
    </div>
    <div ref="list" class="entries">
     <div v-if="!items.length" class="empty">当前范围未检出页面差异</div>
     <button v-for="f in items" :key="f.id" class="entry" :class="[f.severity,{chosen:selected===f.id}]" @click="locate(f)">
-     <b>{{f.severity==='info'?'提示':'复核'}} · {{f.label}}</b>
+     <b><small>{{f.severity==='info'?'提示':'复核'}}</small>{{f.label}}</b>
      <span>{{f.message}}</span>
     </button>
    </div>
+   <div class="note">含正常填写和分页变化。固定内容与公式请查「风险清单」。</div>
   </aside>
  </div>
 </section>
 </template>
 
 <style scoped>
-.visual{padding:16px;border:1px solid var(--border);border-radius:7px;background:white;color:#233957}
-.heading,.tools,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:13px}
-.heading h2{font-size:18px;margin:0 10px 0 0}
-.heading b{color:#94500c}
-.heading a{margin-left:auto;color:#2056c7}
-p{margin:8px 0 14px;font-size:13px;color:#586b84;line-height:1.6}
-.tools{gap:6px;margin-bottom:12px}
-.tools span{margin:0 auto 0 4px}
-button,select{font:inherit;cursor:pointer;color:inherit}
-.tools button,select{min-height:31px;background:#fff;border:1px solid #cdd8e6;border-radius:4px;padding:3px 9px}
-.tools select{width:min(31vw,440px);min-width:0}
-.tools button:hover:enabled{color:#2056c7;border-color:#2056c7}
-.tools button:disabled{cursor:default;opacity:.45}
-.tools label{white-space:nowrap}
-.workspace{display:grid;grid-template-columns:minmax(0,1fr) 268px;gap:12px;height:clamp(440px,calc(100vh - 245px),1200px)}
-.stage{background:#e6ecf4;overflow:auto;border-radius:4px}
-.spread{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:0 14px 16px}
-.caption{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:10px 0;font-size:13px;font-weight:600;position:sticky;top:0;z-index:3;background:#e6ecf4}
-.paper{position:relative;box-shadow:0 2px 6px #23395728;background:white}
+.visual{border:1px solid var(--border);border-radius:8px;background:#fff;color:#243954;overflow:hidden}
+.tools,.group,.caption,.legend,.steps,.entry b{display:flex;align-items:center}
+.tools{gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border);font-size:13px}
+.tools>b,.legend b{font-size:15px}
+.score{margin-right:auto;color:#64758c}
+.score.weak{color:#a45310}
+.group{border:1px solid #d9e1ec;border-radius:5px;overflow:hidden}
+button,select{font:inherit;color:inherit;cursor:pointer;background:white;border:0}
+.group button,.group select{min-height:30px;min-width:31px;padding:0 10px}
+.group button+button{border-left:1px solid #e2e8f1}
+button:disabled{color:#adb8c9;cursor:default}
+.group button:enabled:hover,.group button[aria-pressed=true],.steps button:enabled:hover{background:#ebf2ff;color:#2056c7}
+.tools input{vertical-align:middle;accent-color:#2056c7}
+.tools a{color:#2056c7;text-decoration:none}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 282px;height:clamp(470px,calc(100dvh - var(--header) - 116px),1320px)}
+.stage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:1px;background:#d6dfeb;min-height:0}
+.stage.stacked{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr))}
+.column{display:flex;flex-direction:column;min-height:0;background:#e8edf4}
+.caption{background:#f6f8fb;gap:10px;font-size:13px;padding:8px 14px;color:#586b84}
+.caption b,.caption small{white-space:nowrap;font-size:12px}
+.caption b{color:#23456f}
+.caption span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.caption small{margin-left:auto}
+.viewport{overflow:auto;flex:1;min-height:0;scrollbar-width:thin;overscroll-behavior:contain;padding:10px;scrollbar-gutter:stable}
+.paper{position:relative;box-shadow:0 1px 5px #20375b22;background:white;margin:auto}
 .paper img{display:block;width:100%;height:100%}
-.mark{position:absolute;background:#f59b1833;outline:1px solid #d47508;border:0;padding:0;min-height:3px;min-width:3px}
-.mark.info{background:#2385ea24;outline-color:#3186cd}
-.mark.chosen,.mark:hover{z-index:2;background:#f249473d;outline:2px solid #d42b2b}
-aside{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:4px;min-height:0;overflow:hidden}
-.legend{justify-content:space-between;padding:8px;background:#f2f6fb}
-.steps{display:flex;align-items:center;justify-content:space-between;padding:6px 9px;font-size:12px}
-.steps button{padding:4px;border:0;background:none;color:#2056c7}
-.steps button:disabled{color:#718295;cursor:default}
-.entries{overflow:auto;position:relative}
-.entry{display:grid;gap:4px;text-align:left;width:100%;padding:11px;font-size:13px;line-height:1.5;border:0;border-top:1px solid var(--border);background:white;overflow-wrap:anywhere}
-.entry:hover,.entry.chosen{background:#edf4ff;box-shadow:inset 3px 0 #2056c7}
-.entry b{color:#a25600}
-.entry.info b{color:#2267af}
-.empty{padding:24px 10px;color:#647998;text-align:center}
+.mark{position:absolute;background:#f59b1824;outline:1px solid #ce7508;padding:0;min-height:4px;min-width:4px}
+.mark.info{background:#2385ea18;outline-color:#3186cd}
+.mark.chosen,.mark:hover{z-index:2;background:#f2494726;outline:2px solid #cc3030}
+aside{display:flex;flex-direction:column;border-left:1px solid var(--border);min-height:0;overflow:hidden}
+.legend,.steps{padding:10px 14px;gap:10px;justify-content:space-between}
+.legend select{font-size:13px;border:1px solid var(--border);padding:4px 6px;border-radius:5px}
+.steps{padding-block:5px;font-size:12px;background:#f5f8fc;color:#536583;border-block:1px solid var(--border)}
+.steps span:first-child{margin-right:auto}
+.steps button{border-radius:4px;font-size:16px;background:transparent}
+.entries{overflow:auto;position:relative;flex:1;scrollbar-width:thin}
+.entry{display:grid;gap:6px;text-align:left;width:100%;padding:12px 14px;font-size:13px;line-height:1.55;border-bottom:1px solid #edf1f6;overflow-wrap:anywhere}
+.entry span{color:#526680}
+.entry:hover,.entry.chosen{background:#f0f5ff}
+.entry.chosen{box-shadow:inset 3px 0 #2056c7}
+.entry small{background:#fff3dc;color:#96510a;padding:1px 5px;border-radius:3px;margin-right:8px;font-weight:500;font-size:11px}
+.entry.info small{background:#e7f2ff;color:#225dae}
+.empty,.note{padding:14px;color:#60748c;font-size:12px;line-height:1.6}
+.note{border-top:1px solid var(--border)}
 @media(max-width:1000px){
  .workspace{grid-template-columns:minmax(0,1fr);height:auto}
- .stage{max-height:62vh}
- aside{max-height:36vh}
- .visual{padding:10px}
+ .stage{height:62dvh}
+ aside{height:38dvh;border-left:0}
+ .note{display:none}
+ .tools{gap:6px;padding:8px}
 }
-@media(max-width:700px){
- .spread{grid-template-columns:minmax(0,1fr);padding:0 8px 8px}
- .tools select{flex:1 1 40%}
- .tools span{width:100%}
- .heading a{margin-left:0}
+@media(max-width:680px){
+ .stage{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr))}
+ .layout{display:none}
+ .tools{font-size:12px}
+ .group button,.group select{padding:0 6px}
+ .viewport{padding:4px}
+ .caption{padding:5px 8px}
 }
 </style>

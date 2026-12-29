@@ -14,6 +14,7 @@ _pdf_lock = Lock()
 LABELS = {
     "text_changed": "文字变化", "text_removed": "仅模板有文字", "text_added": "仅投标页有文字",
     "moved": "文字位置变化", "graphic": "图片区域变化", "appearance": "画面变化",
+    "cell_display": "单元格显示值变化", "picture_added": "新增图片区域",
     "size": "纸张尺寸变化", "unpaired": "未匹配模板页", "extra": "未匹配投标页",
     "weak": "页面对应关系待确认",
 }
@@ -115,8 +116,64 @@ def extent(rectangles):
     return min(xs), min(ys), max(rs), max(bs)
 
 
-def text_diff(a, b, add):
+def sheet_grid(page):
+    # 从打印页的长边框恢复网格。坐标为打印位置，不能直接推断工作簿行号。
+    rules = [v["rect"] for v in page.get_drawings()]
+    rows = sorted({round(r.y0) for r in rules if r.width > page.rect.width*.45 and r.height < 1})
+    bands = []
+    for y, bottom in zip(rows, rows[1:]):
+        cols = sorted({round(r.x0) for r in rules if r.width < 1 and r.y0 <= y+1 and r.y1 >= bottom-1})
+        if len(cols) >= 3 and bottom-y >= 6:
+            bands.append((y, bottom, cols))
+    return bands
+
+
+def sheet_text(a, b, left, right, add):
+    grid, other = sheet_grid(a), sheet_grid(b)
+    if not grid or len(grid) != len(other):
+        return left, right
+    for (y, bottom, cols), (v, end, points) in zip(grid, other):
+        if len(cols) != len(points) or any(abs(x-u)>3 for x,u in zip(cols,points)):
+            return left, right
+
+    def partition(lines, bands):
+        cells = defaultdict(list)
+        rest = []
+        for text, rects in lines:
+            x,y,r,bot = extent(rects)
+            for row, (top, bottom, cols) in enumerate(bands):
+                if top <= (y+bot)/2 < bottom:
+                    col = next((i for i,(u,v) in enumerate(zip(cols,cols[1:]))
+                                if u-1 <= x and r <= v+1), None)
+                    if col is not None:
+                        cells[row,col].append((text,rects))
+                        break
+            else:
+                rest.append((text,rects))
+        return cells, rest
+
+    def content(parts, page):
+        if not parts:
+            return "", []
+        parts.sort(key=lambda part: (part[1][0][1],part[1][0][0]))
+        return "".join(t for t,_ in parts), [box(extent([r for _,rs in parts for r in rs]),page)]
+
+    cells, left = partition(left,grid)
+    values, right = partition(right,other)
+    for key in sorted(cells.keys() | values.keys()):
+        x, before = content(cells[key], a)
+        y, after = content(values[key], b)
+        if x == y:
+            continue
+        rule = "cell_display" if x and y else "text_added" if y else "text_removed"
+        add(rule, (x[:80] or "空白") + " → " + (y[:80] or "空白"), before, after)
+    return left, right
+
+
+def text_diff(a, b, add, sheet=False):
     left, right = lines(a), lines(b)
+    if sheet:
+        left, right = sheet_text(a, b, left, right, add)
     matcher = SequenceMatcher(None, [v[0] for v in left], [v[0] for v in right])
     for op, i, k, j, l in matcher.get_opcodes():
         for n in range(max(k-i, l-j)):
@@ -125,6 +182,9 @@ def text_diff(a, b, add):
             if op == "equal":
                 if max(abs(xr[0][t]-yr[0][t]) for t in (0, 1)) > 5:
                     add("moved", x[:80], [box(extent(xr), a)], [box(extent(yr), b)])
+                continue
+            if sheet and x and y:
+                add("text_changed", x[:80]+" → "+y[:80], [box(extent(xr), a)], [box(extent(yr), b)])
                 continue
             # 只框出变动的字，整行增删时框出该行。
             for tag, u, v, s, t in SequenceMatcher(None, x, y).get_opcodes():
@@ -155,7 +215,7 @@ def clusters(cells):
         yield min(xs), min(ys), max(xs)+1, max(ys)+1
 
 
-def pixel_diff(a, b, findings, add):
+def pixel_diff(a, b, findings, add, sheet=False):
     """检查栅格差异，覆盖图片、线条、底色、文字被遮挡等无法从文本层读出的变化。"""
     if abs(a.rect.width-b.rect.width) > 1 or abs(a.rect.height-b.rect.height) > 1:
         add("size", "页面尺寸或方向不同，按各自页面比例对照", [], [])
@@ -167,7 +227,22 @@ def pixel_diff(a, b, findings, add):
     left, right = image(a), image(b)
     if left.size != right.size:
         right = right.resize(left.size)
-    red, green, blue = ImageChops.difference(left, right).split()
+    delta = ImageChops.difference(left, right)
+    if sheet:
+        # 表格线常因打印缩放偏移一两个像素。仅在相邻像素覆盖同一颜色范围时容忍。
+        def bounds(image, merge):
+            # 在两个方向分别扩展两次，避免对每个像素排序整个 5×5 邻域。
+            for dx,dy in ((1,0),(0,1)):
+                for _ in range(2):
+                    image = merge(image, merge(ImageChops.offset(image,dx,dy), ImageChops.offset(image,-dx,-dy)))
+            return image
+
+        def residual(src, dest):
+            dark = ImageChops.subtract(bounds(dest, ImageChops.darker), src)
+            light = ImageChops.subtract(src, bounds(dest, ImageChops.lighter))
+            return ImageChops.lighter(dark, light)
+        delta = ImageChops.lighter(residual(left,right), residual(right,left))
+    red, green, blue = delta.split()
     diff = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     w, h = diff.size
     dw, dh = max(1, w//14), max(1, h//14)
@@ -176,10 +251,40 @@ def pixel_diff(a, b, findings, add):
     for finding in findings:
         for x, y, width, height in finding["left"] + finding["right"]:
             draw.rectangle((x*w/100-1, y*h/100-1, (x+width)*w/100+1, (y+height)*h/100+1), fill=0)
+    if sheet:
+        # 底纹和网格线抗锯齿的差异会将整张表连成一个框。仅排除两侧几何和样式相同的细线。
+        def rules(page):
+            for item in page.get_drawings():
+                r = item["rect"]
+                if min(r.width,r.height) < .5 and max(r.width,r.height)>20:
+                    yield r, (item.get("color"),item.get("width"),item.get("dashes"))
+        right_rules = list(rules(b))
+        for r, style in rules(a):
+            if any(style == other and max(abs(v-u) for v,u in zip(r,rect)) < 1.6
+                   for rect,other in right_rules):
+                x,y,width,height = box(r,a)
+                draw.rectangle((x*w/100-2,y*h/100-2,(x+width)*w/100+2,(y+height)*h/100+2),fill=0)
+
+    def images(page):
+        infos = page.get_image_info(hashes=sheet)
+        if sheet:
+            counts = Counter(info["digest"] for info in infos)
+            # 重复平铺的底纹交给像素检查，不将每块底纹都视为图片证据。
+            infos = [info for info in infos if counts[info["digest"]] < 8]
+        return [box(info["bbox"], page) for info in infos]
+    before, after = images(a), images(b)
+    pictures = before + after
+    if sheet:
+        for rect in after:
+            if any(max(abs(v-u) for v,u in zip(rect,old)) < .5 for old in before):
+                continue
+            x,y,width,height = rect
+            pictures.remove(rect)
+            add("picture_added", "请核对新增图片的位置及内容", [], [rect])
+            draw.rectangle((x*w/100, y*h/100, (x+width)*w/100, (y+height)*h/100), fill=0)
     grid = diff.resize((dw, dh), Image.Resampling.BOX)
     cells = {(i % dw, i // dw) for i, val in enumerate(grid.tobytes()) if val >= 5}
-    pictures = [box(info["bbox"], page) for page in (a,b) for info in page.get_image_info()]
-    for x, y, r, bot in clusters(cells):
+    for x, y, r, bot in sorted(clusters(cells), key=lambda rect:(rect[1],rect[0])):
         rect = [round(t, 3) for t in (100*x/dw, 100*y/dh, 100*(r-x)/dw, 100*(bot-y)/dh)]
         x0, y0, width, height = rect
         graphic = any(x0 < u+du and x0+width > u and y0 < v+dv and y0+height > v
@@ -215,8 +320,9 @@ def compare_pages(paths, names, prefix):
                 if score < .4:
                     add("weak", "内容相似度较低，请先确认两页是否对应", [], [])
                 pa, pb = docs[0][a.number-1], docs[b.doc][b.number-1]
-                text_diff(pa, pb, add)
-                pixel_diff(pa, pb, findings[start:], add)
+                sheet = names[0].lower().endswith(".xlsx")
+                text_diff(pa, pb, add, sheet)
+                pixel_diff(pa, pb, findings[start:], add, sheet)
             elif a:
                 add("unpaired", "未找到对应投标页，请核对模板范围及跨页内容", [], [])
             else:

@@ -30,6 +30,7 @@ const activeView=ref<"home"|"compare"|"risks"|"visual">("home");
 const officeStatus=ref<{available:boolean;path?:string|null;message:string}|null>(null),officeStatusLoading=ref(false);
 const smartReady=computed(()=>!!smartTender.value&&!!smartBid.value&&fileKind(smartTender.value)===fileKind(smartBid.value));
 const isExcel=computed(()=>smartResult.value?.kind==="excel"||(!smartResult.value&&fileKind(smartTender.value||smartBid.value)==="xlsx"));
+const stackSheets=ref(false);
 const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
 const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在定位模板章节并核对投标文件，大文件可能需要几分钟…");
 function fileKind(file:File|null){return file&&file.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx";}
@@ -111,6 +112,7 @@ async function startSmartDetect(){
  }finally{smartBusy.value=false;}
 }
 async function initializeReport(){
+ stackSheets.value=isExcel.value&&alignedSections.value.some(s=>s.rows?.some((r:any)=>r.cols>=8));
  for(const k of Object.keys(expanded))delete expanded[k];
  for(const s of smartResult.value?.sections||[])expanded[s.id]=s.status==="critical"||s.status==="missing";
  sectionFilter.value="all";
@@ -312,12 +314,13 @@ function assetUrl(url:string){return url;}
    <section class="preview-panel compare-frame">
     <div class="preview-head">
      <h3>{{isExcel?"工作表对照":"章节对照"}}</h3>
+     <el-checkbox v-if="isExcel" v-model="stackSheets">按行上下对照</el-checkbox>
      <div class="preview-tools">
       <span class="seg-legend"><i class="seg-swatch fill"></i>{{isExcel?"填写/新增单元格":"【】内可填写/填写值"}}</span>
       <span class="seg-legend"><i class="seg-swatch bad"></i>{{isExcel?"固定内容或格式异常":"固定文字异常"}}</span>
      </div>
     </div>
-    <div class="aligned-scroll">
+    <div class="aligned-scroll" :class="{'stack-sheets':isExcel&&stackSheets}">
      <div class="aligned-header"><span>{{isExcel?"招标模板工作表（原文）":"招标文件格式章节（原文）"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件（对应内容）"}}</span></div>
      <template v-for="sec in alignedSections" :key="'al-'+sec.id">
       <div :id="'aligned-'+sec.id" class="aligned-sec-title" :class="sec.status">
@@ -481,7 +484,7 @@ function assetUrl(url:string){return url;}
           <div class="cell t">{{r.t}}<div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
           <div class="cell b">{{r.b}}<div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
          </div>
-         <div v-else-if="r.type==='sheet_row'" class="diff-row sheet-row" :class="rowClass(r)">
+         <div v-else-if="r.type==='sheet_row'" class="diff-row sheet-row" :class="[rowClass(r),{'wide-sheet':r.cols>=8}]">
           <div class="cell t" :data-row="r.row">
            <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
             <div v-for="c in r.t_cells" :key="'rt-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
@@ -514,7 +517,7 @@ function assetUrl(url:string){return url;}
            <span v-else class="empty">（我方无）</span>
           </div>
          </div>
-         <div v-else-if="r.type==='table_row'" class="diff-row sheet-row" :class="rowClass(r)">
+         <div v-else-if="r.type==='table_row'" class="diff-row sheet-row" :class="[rowClass(r),{'wide-sheet':r.cols>=8}]">
           <div class="cell t" :data-row="r.row">
            <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
             <div v-for="(c,ci) in r.t_cells" :key="'rwt-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>

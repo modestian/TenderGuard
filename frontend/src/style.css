@@ -322,3 +322,11 @@ footer{text-align:center;padding:24px 0 28px;line-height:1.6}
  .nav-item{font-size:13px;padding:0;gap:2px;flex-shrink:0}
  .trial-option{padding:10px 16px}
 }
+
+.stack-sheets .aligned-header{display:none}
+.stack-sheets .sheet-row,.sheet-row.wide-sheet{grid-template-columns:minmax(0,1fr);overflow-x:auto;scrollbar-width:thin}
+.stack-sheets .sheet-row .aligned-cell,.sheet-row.wide-sheet .cell{min-width:880px;padding:6px 10px 6px 74px;border-left:0}
+.stack-sheets .sheet-row .aligned-cell::before,.sheet-row.wide-sheet .cell::before{content:"模板 " attr(data-row);color:#496180}
+.stack-sheets .sheet-row .aligned-cell.b::before,.sheet-row.wide-sheet .cell.b::before{content:"投标 " attr(data-row);color:#2056c7}
+.stack-sheets .sheet-row .aligned-cell.b,.sheet-row.wide-sheet .cell.b{border-top:1px dashed #dfe6ef}
+.stack-sheets .sheet-row .xcell,.sheet-row.wide-sheet .xcell{font-size:13px;font-variant-numeric:tabular-nums}

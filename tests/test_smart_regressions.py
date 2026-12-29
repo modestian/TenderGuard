@@ -160,6 +160,41 @@ class RegressionTests(unittest.TestCase):
         after = dict(before, vertical=[(None, 'restart')])
         self.assertEqual(word.compare_table_rows(before, after)[0][0]['severity'], 'manual_review')
 
+    def test_numbered_standalone_template(self):
+        def create(name, template=False, changed=False):
+            doc = Document()
+            for index, title in enumerate(["商务应答文件封面", "商务承诺书", "服务要求"], 1):
+                if template:
+                    doc.add_paragraph(f"{index}.{title}", style="Title")
+                else:
+                    doc.add_heading(title, level=1)
+                if index == 1:
+                    doc.add_paragraph("项目名称：【项目名称】" if template else "项目名称：测试项目")
+                if index == 2:
+                    doc.add_heading("1.内部条款", level=1 if template else 2)
+                    doc.add_paragraph("2.7服务范围", style="Title" if template else "Heading 2")
+                    doc.add_paragraph("服务有效期为九十天。" if changed else "服务有效期为三十天。")
+                doc.add_paragraph("我方接受本项目全部要求并承担相应责任。")
+            path = self.root/name
+            doc.save(path)
+            return path
+
+        template = create("template.docx", template=True)
+        report = word.analyze_pair(template,create("bid.docx"))
+        self.assertEqual(report["summary"]["template_sections"],3)
+        self.assertEqual(report["summary"]["matched_sections"],3)
+        self.assertGreater(report["summary"]["fill_count"],0)
+        self.assertEqual(report["summary"]["critical"],0)
+        altered = word.analyze_pair(template, create("changed.docx",changed=True))
+        self.assertGreater(altered["summary"]["critical"],0)
+
+    def test_unrelated_numbered_headings_not_a_template(self):
+        doc = Document()
+        for title in ("1.会议记录", "2.工作计划"):
+            doc.add_paragraph(title,style="Title")
+            doc.add_paragraph("普通文件")
+        self.assertIsNone(word.find_format_chapter(word.extract_blocks(doc)))
+
     def test_volumes(self):
         template, first, second = [self.root / n for n in ('模板.docx', '商务.docx', '技术.docx')]
         for path, indices in [(template, [0, 1]), (first, [0]), (second, [1])]:

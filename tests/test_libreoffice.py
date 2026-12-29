@@ -182,6 +182,35 @@ class TrialTests(unittest.TestCase):
         self.assertEqual([f["rule_id"] for f in report["findings"]], ["extra"])
         self.assertIn("&lt;test&gt;",render_html(report))
 
+    def test_printed_sheet_matches_cells_not_reading_order(self):
+        import pymupdf
+        from backend.app.page_compare import compare_pages
+        paths = []
+        for i in range(2):
+            path = self.root/f"{i}.pdf"
+            with pymupdf.open() as doc:
+                p = doc.new_page(width=600, height=400)
+                for x in (30,180,330,480,570):
+                    p.draw_line((x+i,50),(x+i,220))
+                for y in (50,90,220):
+                    p.draw_line((30+i,y),(570+i,y))
+                p.insert_text((40,70),"Test spreadsheet with four columns")
+                p.insert_text((40,140),"Fixed value")
+                if i:
+                    p.insert_text((190,130),"New")
+                    p.insert_text((190,150),"input")
+                p.insert_text((340,140),"192.00" if i else "0.00")
+                p.insert_text((490,140),"Fixed")
+                doc.save(path)
+            paths.append(path)
+        result = compare_pages(paths,["template.xlsx","candidate.xlsx"],"/pages")
+        values = [f for f in result["findings"] if f["rule_id"]=="cell_display"]
+        self.assertEqual(len(values),1)
+        self.assertGreater(values[0]["right"][0][0],55)
+        self.assertEqual(sum(f["rule_id"]=="text_added" for f in result["findings"]),1)
+        self.assertFalse(any(w>70 and h>25 for f in result["findings"] for x,y,w,h in f["right"]))
+        self.assertFalse(compare_pages(paths[:1]*2,["a.xlsx","b.xlsx"],"/pages")["findings"])
+
     def test_graphic_and_occluded_text(self):
         from io import BytesIO
         from PIL import Image

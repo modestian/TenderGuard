@@ -507,6 +507,32 @@ def extract_blocks(doc, image_ctx=None):
     return blocks
 
 
+def _standalone_template(blocks):
+    # 独立格式文件以编号封面起始。限定同一标题样式，避免正文里的子条款重启编号。
+    first = next((i for i, b in enumerate(blocks)
+                  if b['kind'] == 'table' or b.get('norm')), None)
+    if first is None:
+        return None
+    cover = blocks[first]
+    style = cover.get('style', '').lower()
+    if style not in ('title', '标题', 'heading 1', '标题 1'):
+        return None
+    if _heading_ord(cover['text']) != 1 or not re.search(r'(投标|应答|响应).*封面', cover['norm']):
+        return None
+    headings = []
+    for i in range(first, len(blocks)):
+        block = blocks[i]
+        if block.get('style', '').lower() != style or not _is_usable_heading(block['text']):
+            continue
+        number = _heading_ord(block['text'])
+        if number and not re.match(r'^\d+[.．]\d+', block['text']):
+            headings.append(dict(idx=i, ord=number, num=str(number), title=block['text'], _ordered=True))
+    if len(headings) < 2 or headings[1]['ord'] != 2 or not _has_content_between(blocks, first, headings[1]['idx']):
+        return None
+    return dict(heading='独立格式模板（按编号标题识别）', start=first, end=len(blocks),
+                paragraph_start=first, standalone=headings)
+
+
 def find_format_chapter(blocks):
     candidates = []
     for i, b in enumerate(blocks):
@@ -525,7 +551,7 @@ def find_format_chapter(blocks):
             if b['kind'] == 'paragraph' and '文件格式' in b['norm'] and len(b['norm']) <= 40 and not b['style'].lower().startswith('toc'):
                 candidates.append(i)
     if not candidates:
-        return None
+        return _standalone_template(blocks)
     best = None
     for start in candidates:
         end = len(blocks)
@@ -668,7 +694,7 @@ def _has_content_between(blocks, a, b):
 
 def extract_template_sections(blocks, chap):
     start, end = chap['start'], chap['end']
-    cands = _candidate_sections(blocks, start, end)
+    cands = chap.get("standalone") or _candidate_sections(blocks, start, end)
     if not cands:
         return []
     if all(c.get('_ordered') for c in cands):
@@ -743,6 +769,9 @@ def extract_template_sections(blocks, chap):
 
 
 def extract_bid_sections(blocks, template_sections):
+    own_template = _standalone_template(blocks)
+    if own_template:
+        return extract_template_sections(blocks, own_template)
     entries = []
     heading = []
     for i, b in enumerate(blocks):
@@ -1305,6 +1334,13 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 'message': f'章节标题括号内的文字发生变化："{t_title}" → "{b_title}"，请核对原文。',
             })
             add_row(rows, 'pair', t=t_title, b=b_title, status='review', note='标题括号内容变化')
+        elif (prefix := NUM_TITLE_RE.match(t_title)) and normalize(prefix.group(2)) == normalize(b_title):
+            findings.append({
+                'severity': 'manual_review',
+                'rule_id': 'SECTION_TITLE_CHANGED',
+                'message': '标题正文相同，编号可能由 Word 自动生成，请核对文档中的实际编号。',
+            })
+            add_row(rows, 'pair', t=t_title, b=b_title, status='review', note='核对标题编号')
         elif t_main == b_main:
             findings.append({
                 'severity': 'manual_review',
