@@ -32,6 +32,40 @@ class RegressionTests(unittest.TestCase):
         excel.render_html(result)
         return result
 
+    def test_excel_style_cache_is_local_to_each_side(self):
+        def configure(sheet, side):
+            for row in range(1, 11):
+                sheet.cell(row, 1, row).number_format = '0.00' if side else '0.0'
+
+        with patch.object(excel, '_style_sig', wraps=excel._style_sig) as signature:
+            result = self.workbooks(configure)
+        self.assertEqual(signature.call_count, 2)
+        self.assertEqual({f['location'] for f in result['findings'] if f['rule_id'] == 'CELL_STYLE_CHANGED'},
+                         {f'A{i}' for i in range(1, 11)})
+
+    def test_word_style_cache_preserves_run_overrides_and_document_defaults(self):
+        for bold in (True, False):
+            doc = Document()
+            doc.styles['Normal'].font.bold = bold
+            doc.add_paragraph('甲')
+            doc.add_paragraph('乙').runs[0].bold = not bold
+            doc.add_paragraph('丙')
+            with patch.object(word, '_paragraph_style', wraps=word._paragraph_style) as style:
+                blocks = word.extract_blocks(doc)
+            self.assertEqual(style.call_count, 1)
+            self.assertEqual([b['fmt']['bold'] for b in blocks], [bold, not bold, bold])
+
+    def test_table_alignment_fast_path_and_inserted_row(self):
+        rows = [[f'设备规格{i}', ''] for i in range(10)]
+        filled = [[label, '已填写'] for label, _ in rows]
+        with patch.object(word, '_table_row_similarity', wraps=word._table_row_similarity) as score:
+            ops = word._align_table_rows({'rows': rows}, {'rows': filled})
+        self.assertEqual(score.call_count, len(rows))
+        self.assertEqual(ops, [('pair', i, i) for i in range(10)])
+        filled.insert(3, ['新增', ''])
+        ops = word._align_table_rows({'rows': rows}, {'rows': filled})
+        self.assertEqual(ops[3:5], [('b', 3), ('pair', 3, 4)])
+
     def test_fixed_values(self):
         pairs = [
             ('=SUM(B1:B2)', 'SUM(B1:B2)'),

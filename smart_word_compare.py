@@ -412,9 +412,23 @@ def _resolve(value, fallback):
     return value if value is not None else fallback
 
 
-def paragraph_signature(p, normal_style):
+def _paragraph_style(p, normal_style):
+    style = p.style
+    font = style.font if style else None
+    return {
+        'name': style.name if style else '',
+        'size': (font.size if font else None) or (normal_style.font.size if normal_style else None),
+        'font': font.name if font else None,
+        'bold': font.bold if font else None,
+        'italic': font.italic if font else None,
+        'underline': font.underline if font else None,
+    }
+
+
+def paragraph_signature(p, normal_style, defaults=None):
     pf = p.paragraph_format
-    st = p.style
+    if defaults is None:
+        defaults = _paragraph_style(p, normal_style)
     run = next((r for r in p.runs if (r.text or '').strip()), None)
     # LibreOffice 可写出 python-docx 枚举未覆盖的 start/end，保留原始对齐值。
     alignment = p._p.find(qn('w:pPr') + '/' + qn('w:jc'))
@@ -424,12 +438,12 @@ def paragraph_signature(p, normal_style):
         'line_spacing': str(pf.line_spacing) if pf.line_spacing is not None else '',
     }
     if run is not None:
-        size = run.font.size or (st.font.size if st and st.font else None) or (normal_style.font.size if normal_style else None)
-        name = run.font.name or (st.font.name if st and st.font else None)
+        size = run.font.size or defaults['size']
+        name = run.font.name or defaults['font']
         sig.update({
-            'bold': bool(_resolve(run.bold, st.font.bold if st and st.font else None)),
-            'italic': bool(_resolve(run.italic, st.font.italic if st and st.font else None)),
-            'underline': bool(_resolve(run.underline, st.font.underline if st and st.font else None)),
+            'bold': bool(_resolve(run.bold, defaults['bold'])),
+            'italic': bool(_resolve(run.italic, defaults['italic'])),
+            'underline': bool(_resolve(run.underline, defaults['underline'])),
             'font': name or '',
             'size': round(size.pt, 1) if size else None,
         })
@@ -514,11 +528,16 @@ def _image_url_for_rid(doc, rid, ctx):
 
 def extract_blocks(doc, image_ctx=None):
     normal_style = doc.styles['Normal'] if 'Normal' in [s.name for s in doc.styles] else None
+    styles = {}
     blocks = []
     body = doc.element.body
     for child in body.iterchildren():
         if child.tag == qn('w:p'):
             p = Paragraph(child, doc)
+            style_id = child.style
+            if style_id not in styles:
+                styles[style_id] = _paragraph_style(p, normal_style)
+            defaults = styles[style_id]
             text = clean_text(p.text)
             rids = _element_image_rids(child)
             image_urls = []
@@ -529,12 +548,12 @@ def extract_blocks(doc, image_ctx=None):
                         image_urls.append(url)
             blocks.append({
                 'kind': 'paragraph',
-                'style': p.style.name if p.style else '',
+                'style': defaults['name'],
                 'text': text,
                 'norm': normalize(text),
                 'images': len(rids),
                 'image_urls': image_urls,
-                'fmt': paragraph_signature(p, normal_style),
+                'fmt': paragraph_signature(p, normal_style, defaults),
             })
         elif child.tag == qn('w:tbl'):
             t = Table(child, doc)
@@ -1008,7 +1027,7 @@ def table_score(tb, bb):
     if not tb.get('rows') or not bb.get('rows'):
         return 0.0
     t_rows, b_rows = _logical_rows(tb), _logical_rows(bb)
-    t_cells, b_cells = [], []
+    t_cells, labels_by_column = [], {}
     for row in t_rows:
         for c in row:
             text = clean_text(c['text'])
@@ -1021,7 +1040,7 @@ def table_score(tb, bb):
         for c in row:
             text = clean_text(c['text'])
             if text:
-                b_cells.append((c['start'], _table_label_norm(text)))
+                labels_by_column.setdefault(c['start'], set()).add(_table_label_norm(text))
     # Coverage of the template's fixed label cells by candidate cells at the same column.
     t_unique = []
     seen = set()
@@ -1038,13 +1057,9 @@ def table_score(tb, bb):
         return 1.0 if th == bh else difflib.SequenceMatcher(None, th, bh).ratio()
     coverage_parts = []
     for col, norm in t_unique:
-        best = 0.0
-        for bcol, bnorm in b_cells:
-            if bcol != col:
-                continue
-            best = max(best, _table_label_sim(norm, bnorm))
-            if best >= 1.0:
-                break
+        labels = labels_by_column.get(col, ())
+        best = 1.0 if norm in labels else max(
+            (_table_label_sim(norm, label) for label in labels), default=0.0)
         coverage_parts.append(best)
     coverage = sum(coverage_parts) / len(coverage_parts)
     # Precision: candidate first-column labels should correspond to template labels.
@@ -1064,11 +1079,11 @@ def table_score(tb, bb):
             continue
         seen_b.add(norm)
         b_col0.append(norm)
-    t_all = [norm for _, norm in t_unique]
+    t_all = {norm for _, norm in t_unique}
     if b_col0:
         matched = 0
         for norm in b_col0:
-            if max((_table_label_sim(norm, tn) for tn in t_all), default=0.0) >= 0.75:
+            if norm in t_all or any(_table_label_sim(norm, tn) >= 0.75 for tn in t_all):
                 matched += 1
         precision = matched / len(b_col0)
     else:
@@ -1176,8 +1191,8 @@ def _classify_table_cell(t_text, b_text, row_no, col_no):
     }
 
 
-def _table_row_similarity(trow, brow, tspans, bspans):
-    tlog, blog = _logical_table_cells(trow, tspans), _logical_table_cells(brow, bspans)
+def _template_row_features(row, spans):
+    tlog = _logical_table_cells(row, spans)
     fixed = []
     for index, c in enumerate(tlog):
         text = clean_text(c['text'])
@@ -1186,16 +1201,26 @@ def _table_row_similarity(trow, brow, tspans, bspans):
             continue
         segs = [_cell_syn(s) for s in fixed_segments(text)]
         if segs:
-            fixed.append((c, text, n, segs, index))
+            fixed.append((c, _table_cell_editable(text), n, segs, index))
+    return len(tlog), fixed
+
+
+def _bid_row_features(row, spans):
+    cells = _logical_table_cells(row, spans)
+    return cells, [_cell_syn(c['text']) for c in cells]
+
+
+def _table_row_similarity(template, bid):
+    count, fixed = template
+    blog, norms = bid
     if not fixed:
         return 0.85
     if len(fixed) == 1 and fixed[0][0]['start'] == 0 and re.fullmatch(r'\d+', fixed[0][2]):
         return 1.0
     scores = []
-    for c, text, n, segs, index in fixed:
-        btext = (blog[index]['text'] if len(tlog) == len(blog)
-                 else _table_overlap_text(blog, c['start'], c['span']))
-        bn = _cell_syn(btext)
+    for c, editable, n, segs, index in fixed:
+        bn = norms[index] if count == len(blog) else _cell_syn(
+            _table_overlap_text(blog, c['start'], c['span']))
         if not bn:
             scores.append(0.0)
             continue
@@ -1203,7 +1228,7 @@ def _table_row_similarity(trow, brow, tspans, bspans):
             scores.append(1.0)
         elif segments_match(segs, bn):
             ratio = difflib.SequenceMatcher(None, n, bn).ratio()
-            scores.append(max(0.62, ratio) if _table_cell_editable(text) else max(0.55, ratio * 0.95))
+            scores.append(max(0.62, ratio) if editable else max(0.55, ratio * 0.95))
         else:
             scores.append(difflib.SequenceMatcher(None, n, bn).ratio() * 0.85)
     return sum(scores) / len(scores)
@@ -1217,10 +1242,13 @@ def _align_table_rows(tb, bb):
         return [('b', j) for j in range(m)]
     if not m:
         return [('t', i) for i in range(n)]
-    sim = [[_table_row_similarity(trows[i], brows[j],
-                                   tspans[i] if i < len(tspans) else None,
-                                   bspans[j] if j < len(bspans) else None)
-            for j in range(m)] for i in range(n)]
+    templates = [_template_row_features(row, tspans[i] if i < len(tspans) else None)
+                 for i, row in enumerate(trows)]
+    bids = [_bid_row_features(row, bspans[i] if i < len(bspans) else None)
+            for i, row in enumerate(brows)]
+    # 每对最多得 1 分。等长且对角线全满分时，唯一最优路径是逐行配对。
+    if n == m and all(_table_row_similarity(t, b) == 1.0 for t, b in zip(templates, bids)):
+        return [('pair', i, i) for i in range(n)]
     dp = [[0.0] * (m + 1) for _ in range(n + 1)]
     bt = [[''] * (m + 1) for _ in range(n + 1)]
     for i in range(1, n + 1):
@@ -1232,7 +1260,7 @@ def _align_table_rows(tb, bb):
             best, op = dp[i - 1][j], 'up'
             if dp[i][j - 1] > best:
                 best, op = dp[i][j - 1], 'left'
-            sc = sim[i - 1][j - 1]
+            sc = _table_row_similarity(templates[i - 1], bids[j - 1])
             if sc >= 0.32 and dp[i - 1][j - 1] + sc > best + 1e-9:
                 best, op = dp[i - 1][j - 1] + sc, 'diag'
             dp[i][j], bt[i][j] = best, op

@@ -80,6 +80,13 @@ def _style_sig(c):
     }
 
 
+def _cached_style_sig(cell, cache):
+    style_id = cell.style_id
+    if style_id not in cache:
+        cache[style_id] = _style_sig(cell)
+    return cache[style_id]
+
+
 def _norm_text(v):
     if v is None:
         return None
@@ -338,6 +345,8 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
     row_has_fill, row_has_change = set(), set()
     col_has_fill = set()
     cell_states = {}
+    # 样式编号只在所属工作簿内有效，两侧分别缓存后比较实际格式。
+    template_styles, bid_styles = {}, {}
     for row in range(1, t_max_row + 1):
         for col in range(1, t_max_col + 1):
             if (row, col) in t_covered:
@@ -399,7 +408,8 @@ def _compare_sheet(t_ws, b_ws, sec_id, sheet_index, asset_dir, asset_prefix, add
                 coord_state = 'fixed'
             # Style check for cells inside the original template range.
             if old_cell is not None and (new_style is not None or old_cell.has_style):
-                if new_style is None or _style_sig(old_cell) != _style_sig(new_style):
+                if (new_style is None or
+                        _cached_style_sig(old_cell, template_styles) != _cached_style_sig(new_style, bid_styles)):
                     if state in ('fill', 'review'):
                         add('FILLED_CELL_STYLE_CHANGED', 'manual_review',
                             f'填写单元格 {coord} 后格式发生变化，请确认是否符合模板要求',
