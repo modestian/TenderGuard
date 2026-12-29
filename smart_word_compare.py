@@ -171,7 +171,87 @@ def _split_fixed_display(text, b_norm):
     return parts
 
 
+# 独立表单中，XX 后的方括号是字段说明，投标时可能保留或删除。
+# 仅用于段落对齐，不改变表格、标题和普通括号条款的规则。
+_FORM_SLOT = re.compile(
+    r'(?P<example>(?<![a-zA-Z])(?:XX|ＸＸ|xx)(?:公司|项目|采购包)?\[[^\[\]。；]{1,36}(?:姓名|名称)\])'
+    r'|(?P<date>(?:XX|ＸＸ|xx)年(?:XX|ＸＸ|xx)月(?:XX|ＸＸ|xx)日)'
+    r'|(?P<number>(?<=[（(]采购项目编号[：:])(?=[）)]))'
+    r'|(?P<seal>(?<=[：:])(?=[（(]盖单位公章[）)]))'
+    r'|(?P<name>[（(](?:(?:询比|招标|询价)?采购项目名称|项目名称|应答人名称|响应人名称|投标人名称)[）)])'
+)
+_FORM_VALUES = {
+    'date': r'\d{4}年\d{1,2}月\d{1,2}日',
+    'name': r'[（(](?:[^（）()。；]|\([^()]{1,50}\)|（[^（）]{1,50}）){1,180}[）)]',
+    'number': r'[^（）()。；]{1,100}',
+    'seal': r'[^。；，：（）()]{1,120}',
+}
+
+
+def _form_slots(source):
+    slots = []
+    for field in _FORM_SLOT.finditer(source):
+        if field.lastgroup == 'example':
+            hint = re.escape(field.group()[field.group().index('['):])
+            pattern = r'[^。；，：\[\]]{1,160}?(?:' + hint + r')?'
+        else:
+            pattern = _FORM_VALUES[field.lastgroup]
+        slots.append((field.start(), field.end(), pattern))
+    return slots
+
+
+def _match_form(source, slots, value):
+    """按顺序校验字段之间的全部固定文字，返回填写值在去空白文本中的位置。"""
+    spans = []
+    cursor = prev = 0
+    for i, (start, end, pattern) in enumerate(slots):
+        literal = source[prev:start]
+        if not value.startswith(literal, cursor):
+            return None
+        cursor += len(literal)
+        if i+1 == len(slots):
+            following = re.escape(source[end:]) + r'\Z'
+        else:
+            following = re.escape(source[end:slots[i+1][0]])
+            if not following:
+                # 连续的项目和采购包字段，仅在方括号说明保留时能确定分界。
+                following = r'(?<=\])'
+        match = re.compile(pattern + '(?=' + following + ')').match(value, cursor)
+        if not match:
+            return None
+        spans.append(match.span())
+        prev, cursor = end, match.end()
+    return spans
+
+
+def _form_parts(text, spans):
+    _, ends, raw = normalize_with_positions(text)
+    parts = []
+    cursor = 0
+    for start, end in spans:
+        if start == end:
+            continue
+        a, b = ends[start]-1, ends[end-1]
+        if a > cursor:
+            parts.append({'kind': 'fixed', 'text': raw[cursor:a]})
+        parts.append({'kind': 'fill', 'text': raw[a:b]})
+        cursor = b
+    if cursor < len(raw):
+        parts.append({'kind': 'fixed', 'text': raw[cursor:]})
+    return parts
+
+
 def analyze_paragraph_match(t_text, b_text):
+    source, value = normalize(t_text), normalize(b_text)
+    slots = _form_slots(source)
+    if slots and source != value:
+        spans = _match_form(source, slots, value)
+        if spans:
+            return {
+                'status': 'filled', 'has_extra': False,
+                't_parts': _form_parts(t_text, [(a,b) for a,b,_ in slots]),
+                'b_parts': _form_parts(b_text, spans),
+            }
     tokens = paragraph_tokens(t_text)
     segs = segments_from_tokens(tokens)
     b_norm, b_ends, b_raw = normalize_with_positions(b_text)
@@ -1453,6 +1533,11 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             continue
 
         segs = fixed_segments(t_text)
+        form_slots = _form_slots(t_norm)
+        # 缺少本行时，不能跨过下一条已知固定段落去抢后面的同名字段（例如第二个日期）。
+        following = t_items[ti+1] if ti+1 < len(t_items) else {}
+        anchor = following.get('norm') if following.get('kind') == 'paragraph' else None
+        limit = len(b_items)
         matched_k = None
         for k in range(j, len(b_items)):
             bb = b_items[k]
@@ -1460,7 +1545,11 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 continue
             if not bb.get('norm', '') and (bb.get('images') or 0) > 0:
                 continue
-            if segments_match(segs, bb.get('norm', '')):
+            if form_slots and anchor and anchor != t_norm and bb.get('norm') == anchor:
+                limit = k
+                break
+            if (segments_match(segs, bb.get('norm', '')) or
+                    (form_slots and _match_form(t_norm, form_slots, bb['norm']))):
                 matched_k = k
                 break
         if matched_k is not None:
@@ -1496,7 +1585,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
         best_k = None
         best_ratio = 0.0
         seg_chars = sum(len(s) for s in segs)
-        for k in range(j, len(b_items)):
+        for k in range(j, limit):
             bb = b_items[k]
             if bb['kind'] != 'paragraph':
                 continue

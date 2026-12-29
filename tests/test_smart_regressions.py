@@ -114,6 +114,55 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(word._classify_table_cell(template, actual, 1, 1)[0], 'fill')
             self.assertEqual(word._classify_table_cell(template, actual.replace('天', '月'), 1, 1)[0], 'bad')
 
+    def test_form_fields_keep_their_rows(self):
+        pairs = [
+            ('致：XX公司[采购人名称]：', '致：示例集团有限公司[采购人名称]：'),
+            ('系XX公司[应答方单位名称]的法定代表人。', '系测试有限公司的法定代表人。'),
+            ('（应答人名称）（以下称“我方”）已研究（询比采购项目名称）采购包（采购项目编号：）全部内容。',
+             '（测试有限公司）（以下称“我方”）已研究（示例采购）采购包（采购项目编号：A-01）全部内容。'),
+            ('本人XX [法定代表人姓名]系 XX公司[应答人名称]的代表。', '本人甲某 系 测试有限公司的代表。'),
+            ('应答人名称：（盖单位公章）', '应答人名称：测试有限公司（盖单位公章）'),
+            ('日期：XX年XX月XX日', '日期：2025年1月23日'),
+        ]
+        def create(name, values):
+            doc = Document()
+            doc.add_paragraph('第六章 投标文件格式')
+            doc.add_paragraph('一、应答函')
+            for text in values:
+                doc.add_paragraph(text)
+            path = self.root/name
+            doc.save(path)
+            return path
+
+        template = create('t.docx',[t for t,b in pairs])
+        bid = create('b.docx',[b for t,b in pairs])
+        report = word.analyze_pair(template,bid)
+        rows = report["sections"][0]["rows"]
+        self.assertEqual([(r["type"],r["status"]) for r in rows],[("pair","filled")]*len(pairs))
+        self.assertEqual(report["summary"]["critical"],0)
+        for (t,b), row in zip(pairs,rows):
+            for key, raw in [('t_parts',t),('b_parts',b)]:
+                self.assertEqual(''.join(p['text'] for p in row[key]),raw)
+        changed = create('changed.docx',[b.replace('全部内容','部分内容') for t,b in pairs])
+        altered = word.analyze_pair(template,changed)
+        self.assertGreater(altered['summary']['critical'],0)
+        self.assertIsNone(word.analyze_paragraph_match('日期：2025年1月1日','日期：2025年2月2日'))
+        self.assertIsNone(word.analyze_paragraph_match(pairs[1][0],pairs[1][1].replace('法定代表人','代理人')))
+
+    def test_missing_date_cannot_consume_later_date(self):
+        label = '日期：XX年XX月XX日'
+        paths = []
+        for n, dates in enumerate(([label], [])):
+            doc = Document()
+            doc.add_paragraph('第六章 投标文件格式')
+            doc.add_paragraph('一、商务应答函')
+            for text in dates+['我方承诺履行本项目采购文件中约定的全部责任和义务，保证所有文件真实、完整，并严格遵守各项规定。',label if not n else '日期：2025年1月2日']:
+                doc.add_paragraph(text)
+            paths.append(self.root/f'{n}.docx')
+            doc.save(paths[-1])
+        rows = word.analyze_pair(*paths)['sections'][0]['rows']
+        self.assertEqual([r['status'] for r in rows],['missing','same','filled'])
+
     def test_validity_clause_in_report(self):
         template, bid = self.root / 'template.docx', self.root / 'bid.docx'
         for path, days in [(template, 180), (bid, 90)]:

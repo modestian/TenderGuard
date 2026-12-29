@@ -104,7 +104,8 @@ async function startSmartDetect(){
    smartResult.value.trial={error:"后端未返回页面报告，请重启新版后端后重新检测"};
   }
   smartJobId.value=data.job_id;
-  activeView.value=trialResult.value?"visual":"compare";
+  activeView.value=smartResult.value?"compare":"home";
+  if(structureError.value)smartError.value="结构检测未完成："+structureError.value+(trialResult.value?"。可手动打开「页面对照」。":"");
   await initializeReport();
  }catch(e:any){
   const detail=e?.response?.data?.detail;
@@ -286,7 +287,7 @@ function assetUrl(url:string){return url;}
     <el-alert v-if="smartError" :title="smartError" type="error" show-icon @close="smartError=''"/>
     <div class="trial-option">
      <el-checkbox v-model="trialEnabled" :disabled="smartBusy||!officeStatus?.available">LibreOffice 页面对照（试运行）</el-checkbox>
-     <span v-if="officeStatus?.available">同时检测原件并渲染页面，完成后自动打开双页标注。耗时较长。</span>
+     <span v-if="officeStatus?.available">额外渲染页面，耗时较长。检测后可从「页面对照」查看。</span>
      <span v-else>{{officeStatus?.message||"正在检查后端环境…"}} <button type="button" @click="loadOfficeStatus">重新检测</button></span>
     </div>
     <div class="smart-actions">
