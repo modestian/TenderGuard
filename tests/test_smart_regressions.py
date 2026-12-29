@@ -86,6 +86,53 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(word._classify_table_cell(old, new, 1, 1)[0], 'fill')
         self.assertTrue(word.analyze_paragraph_match('接受条款', '不接受条款')['has_extra'])
 
+    def test_fixed_parenthetical_clauses(self):
+        for old, new in [
+            ('（投标有效期为180天）', '（投标有效期为90天）'),
+            ('(服务期不少于 12 个月)', '(服务期不少于 6 个月)'),
+            ('（税率为13%）', '（税率为9%）'),
+            ('（￥100元）', '（￥200元）'),
+            ('（2026年1月1日）', '（2026年1月2日）'),
+            ('（无需填写）', '（必须填写）'),
+        ]:
+            with self.subTest(old=old):
+                same = word.analyze_paragraph_match(old, old)
+                for side in ('t_parts', 'b_parts'):
+                    self.assertTrue(all(p['kind'] == 'fixed' for p in same[side]))
+                self.assertIsNone(word.analyze_paragraph_match(old, new))
+                self.assertEqual(word._classify_table_cell(old, new, 1, 1)[0], 'bad')
+
+    def test_parenthetical_fields_and_partial_slots(self):
+        for field in ['（）', '(投标人名称)', '（请填写项目编号）', '（投标有效期）', '（联系人姓名）']:
+            self.assertEqual(word.fixed_segments(field), [])
+            self.assertEqual(word._classify_table_cell(field, '甲', 1, 1)[0], 'fill')
+        for slot in ['____', 'XX', '【天数】']:
+            template = f'（投标有效期为{slot}天）'
+            actual = '（投标有效期为180天）'
+            parsed = word.analyze_paragraph_match(template, actual)
+            self.assertEqual([p['text'] for p in parsed['t_parts'] if p['kind'] == 'fill'], [slot])
+            self.assertEqual(word._classify_table_cell(template, actual, 1, 1)[0], 'fill')
+            self.assertEqual(word._classify_table_cell(template, actual.replace('天', '月'), 1, 1)[0], 'bad')
+
+    def test_validity_clause_in_report(self):
+        template, bid = self.root / 'template.docx', self.root / 'bid.docx'
+        for path, days in [(template, 180), (bid, 90)]:
+            doc = Document()
+            if path == template:
+                doc.add_paragraph('第六章 投标文件格式')
+            doc.add_paragraph(f'一、商务投标函（投标有效期为{days}天）')
+            name = '（投标人名称）' if path == template else '甲公司'
+            doc.add_paragraph(f'我方{name}确认以下条款（投标有效期为{days}天）。')
+            doc.add_paragraph('二、技术响应书')
+            doc.add_paragraph('我方确认并遵守招标文件中的全部技术要求。')
+            doc.save(path)
+        result = word.analyze_pair(template, bid)
+        self.assertEqual(result['summary']['fill_count'], 0)
+        self.assertEqual([r['status'] for r in result['sections'][0]['rows']], ['review', 'changed'])
+        self.assertIn('FIXED_TEXT_CHANGED', {f['rule_id'] for f in result['findings']})
+        json.dumps(result)
+        self.assertIn('投标有效期为180天', word.render_html(result))
+
     def test_examples_and_merges(self):
         template = {'rows': [['姓名', '单位'], ['示例', '某公司'], ['1', '']]}
         actual = {'rows': [['姓名', '单位'], ['1', '甲公司']]}

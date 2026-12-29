@@ -13,7 +13,7 @@ PART_DIVIDER_RE = re.compile(r'^第[一二三四五六七八九十]+(?:部分|�
 CHAPTER_RE = re.compile(r'^第([一二三四五六七八九十百]+)章')
 FORMAT_CHAPTER_RE = re.compile(r'^第[一二三四五六七八九十百]+章.*(投标|响应|应答)?文件格式')
 BRACKET_RE = re.compile(r'【[^】]{0,160}】')
-PAREN_RE = re.compile(r'[（(]([^（）()]{0,60})[）)]')
+TITLE_PAREN_SUFFIX_RE = re.compile(r'[（(][^（）()]{0,60}[）)]$')
 BLANK_RE = re.compile(r'[\s\u3000_＿]+|…{2,}|\.{3,}')
 
 
@@ -56,64 +56,34 @@ def normalize(text):
     return s
 
 
-def is_fillable_paren(content):
-    c = re.sub(r'\s+', '', content or '')
-    if not c:
-        return True
-    if re.search(r'(XX|xx|××|填写|示例|……|\.\.\.|＿|_)', c):
-        return True
-    if c in ('如有', '如无', '不涉及', '无'):
-        return True
-    if '¥' in c or '￥' in c:
-        return True
-    if re.fullmatch(r'[年月日\d\.\-/至到]+', c) and re.search(r'[年月日]', c):
-        return True
-    if c in ('大写', '小写'):
-        return False
-    if re.fullmatch(r'[0-9０-９]+[\.、]?', c):
-        return False
-    if re.fullmatch(r'[一二三四五六七八九十百]+', c):
-        return False
-    if re.fullmatch(r'[A-Za-z][\.、]?', c):
-        return False
-    fixed_hints = ('盖章', '公章', '签字', '签名', '以下称', '详见', '参见', '按', '规定', '要求',
-                   '包括', '同时', '如提供', '如为', '为准', '复印件', '扫描件', '加盖', '盖人名章', '签章')
-    if any(k in c for k in fixed_hints):
-        return False
-    keywords = ('项目名称', '项目编号', '采购人', '供应商名称', '投标人名称', '应答人名称', '响应人名称',
+PAREN_FIELDS = {'项目名称', '项目编号', '采购人', '采购人名称', '招标人名称', '招标编号',
                 '姓名', '名称', '编号', '地址', '电话', '邮箱', '日期', '金额', '受益人', '印章名称',
                 '开立人', '法定代表人', '负责人', '委托代理人', '代理人', '授权', '职务', '性别', '年龄',
                 '标段', '包号', '折扣', '税率', '品牌', '型号', '产地', '数量', '单价', '合计', '总价',
                 '报价', '工期', '交货期', '有效期', '服务期', '区域', '单位', '公司', '比例', '份额',
-                '户名', '开户行', '账号', '联系人', '联系方式', '所投', '承诺', '偏离', '页码')
-    if any(k in c for k in keywords):
+                '户名', '开户行', '账号', '联系人', '联系方式', '承诺', '偏离', '页码',
+                '全称', '联系电话', '电子邮箱', '通讯地址', '注册地址', '单位名称', '公司名称',
+                '标段名称', '标段编号', '标包名称', '标包编号', '所投标段', '所投包号',
+                '投标有效期', '响应有效期', '应答有效期', '投标报价', '投标总价', '投标日期',
+                '授权代表', '授权委托代理人', '身份证号', '身份证号码', '银行账号'}
+
+
+def is_fillable_paren(content):
+    """只有独立的字段提示或占位符才允许整体替换括号。"""
+    c = re.sub(r'\s+', '', content or '')
+    if not c or c in ('填写', '请填写', '待填写', '示例', '¥', '￥', '年月日', '年月', '月日'):
         return True
-    return False
+    if re.fullmatch(r'[¥￥]?(?:[XxＸ×]{2,}|[_＿]+|…{2,}|\.{3,})(?:元|天|日|%)?', c):
+        return True
+    label = re.sub(r'^(?:请填写|填写|请填入|填入|待填写)', '', c)
+    if label in PAREN_FIELDS:
+        return True
+    field = re.sub(r'^(?:投标人|供应商|应答人|响应人|法定代表人|委托代理人|授权代表|联系人)的?', '', label)
+    return field in PAREN_FIELDS
 
 
 def fixed_segments(text):
-    s = strip_tags(text or '').replace('\xa0', ' ')
-    parts = []
-    last = 0
-    for m in re.finditer(r'【[^】]{0,160}】|[（(][^（）()]{0,60}[）)]', s):
-        token = m.group(0)
-        if token.startswith('【'):
-            is_ph = True
-        else:
-            inner = PAREN_RE.match(token).group(1)
-            is_ph = is_fillable_paren(inner)
-        if is_ph:
-            parts.append(s[last:m.start()])
-            last = m.end()
-        # fixed parenthesis stays in the surrounding raw segment
-    parts.append(s[last:])
-    segs = []
-    for part in parts:
-        for sub in BLANK_RE.split(part):
-            n = normalize(sub)
-            if n:
-                segs.append(n)
-    return segs
+    return segments_from_tokens(paragraph_tokens(text))
 
 
 def segments_match(segs, bid_norm):
@@ -132,27 +102,29 @@ def segments_match(segs, bid_norm):
 
 PLACEHOLDER_TOKEN_RE = re.compile(r'【[^】]{0,160}】|[（(][^（）()]{0,60}[）)]')
 DISPLAY_SPLIT_RE = re.compile(r'([\s\u3000_＿]+|…{2,}|\.{3,})')
+INNER_SLOT_RE = re.compile(r'【[^】]*】|[_＿]+|…{2,}|\.{3,}|(?<![a-zA-Z])[XxＸ×]{2,}(?![a-zA-Z])')
+
+
+def _placeholder_spans(text):
+    for match in PLACEHOLDER_TOKEN_RE.finditer(text):
+        token = match.group()
+        if token.startswith('【') or is_fillable_paren(token[1:-1]):
+            yield match.span()
+        else:
+            # “（投标有效期为____天）”仅允许替换空位，保留说明和单位。
+            for slot in INNER_SLOT_RE.finditer(text, match.start() + 1, match.end() - 1):
+                yield slot.span()
 
 
 def paragraph_tokens(text):
     s = strip_tags(text or '').replace('\xa0', ' ')
     tokens = []
     last = 0
-    for m in PLACEHOLDER_TOKEN_RE.finditer(s):
-        token = m.group(0)
-        if token.startswith('【'):
-            is_ph = True
-        else:
-            inner = PAREN_RE.match(token).group(1)
-            is_ph = is_fillable_paren(inner)
-        if not is_ph:
-            continue
-        if m.start() > last:
-            chunk = s[last:m.start()]
-            if chunk:
-                tokens.append({'kind': 'fixed', 'text': chunk})
-        tokens.append({'kind': 'fill', 'text': token})
-        last = m.end()
+    for start, end in _placeholder_spans(s):
+        if start > last:
+            tokens.append({'kind': 'fixed', 'text': s[last:start]})
+        tokens.append({'kind': 'fill', 'text': s[start:end]})
+        last = end
     if last < len(s):
         chunk = s[last:]
         if chunk:
@@ -1018,14 +990,7 @@ def _table_overlap_text(cells, start, span):
 
 def _table_cell_editable(text):
     s = clean_text(text or '')
-    if '【' in s and '】' in s:
-        return True
-    for m in re.finditer(r'[（(]([^（）()]{0,60})[）)]', s):
-        if is_fillable_paren(m.group(1)):
-            return True
-    if BLANK_RE.search(s):
-        return True
-    return s.endswith(('：', ':'))
+    return any(_placeholder_spans(s)) or bool(BLANK_RE.search(s)) or s.endswith(('：', ':'))
 
 
 def _table_row_checkable(row, spans):
@@ -1328,7 +1293,17 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
     b_title = b_sec['title']
     if normalize(t_title) != normalize(b_title):
         t_main, b_main = main_title(t_title), main_title(b_title)
-        if t_main == b_main:
+        suffix = TITLE_PAREN_SUFFIX_RE.search(normalize(t_title))
+        if (t_main == b_main and suffix
+                and not any(_placeholder_spans(suffix.group()))
+                and not normalize(b_title).endswith(suffix.group())):
+            findings.append({
+                'severity': 'manual_review',
+                'rule_id': 'SECTION_TITLE_CHANGED',
+                'message': f'章节标题括号内的文字发生变化："{t_title}" → "{b_title}"，请核对原文。',
+            })
+            add_row(rows, 'pair', t=t_title, b=b_title, status='review', note='标题括号内容变化')
+        elif t_main == b_main:
             findings.append({
                 'severity': 'manual_review',
                 'rule_id': 'SECTION_TITLE_OPTION_CHANGED',
