@@ -1,3 +1,5 @@
+from bisect import bisect_left
+from collections import Counter
 from pathlib import Path
 from docx import Document
 from docx.table import Table
@@ -1390,6 +1392,169 @@ def add_row(rows, rtype, **kwargs):
     rows.append(row)
 
 
+_EXACT_BLOCK_SCORE = 12
+_FULL_ALIGNMENT_CELLS = 65536
+_ALIGNMENT_RADIUS = 64
+
+
+def _paragraph_anchors(left, right):
+    """双方唯一的固定段落中，取位置不交叉的最长子序列。"""
+    def key(block):
+        if block['kind'] != 'paragraph':
+            return ''
+        text = block['norm']
+        if (len(text) < 8 or text.endswith(('：', ':')) or BLANK_RE.search(text)
+                or any(_placeholder_spans(text)) or _form_slots(text)):
+            return ''
+        return text
+
+    keys = [key(block) for block in left]
+    counts = Counter(keys)
+    positions = {}
+    for j, block in enumerate(right):
+        text = block.get('norm')
+        if block['kind'] == 'paragraph' and text and counts[text] == 1:
+            positions[text] = j if text not in positions else None
+
+    tails, ends, links = [], [], []
+    for i, text in enumerate(keys):
+        j = positions.get(text)
+        if j is None:
+            continue
+        k = bisect_left(tails, j)
+        links.append((i, j, ends[k-1] if k else -1))
+        if k == len(tails):
+            tails.append(j)
+            ends.append(len(links)-1)
+        else:
+            tails[k], ends[k] = j, len(links)-1
+    anchors = []
+    last = ends[-1] if ends else -1
+    while last >= 0:
+        i, j, last = links[last]
+        anchors.append((i, j))
+    return anchors[::-1]
+
+
+def _block_scorer(template):
+    """候选分数仅用于对齐，不参与风险分级。"""
+    if template['kind'] == 'table':
+        def score_table(other):
+            if other['kind'] != 'table':
+                return 0
+            score = table_score(template, other)
+            return 6 + round(4 * score) if score >= .55 else 0
+        return score_table
+    source = template['norm']
+    if not source:
+        return lambda b: 5 if b['kind'] == 'paragraph' and not b['norm'] and b.get('images') else 0
+
+    segments = fixed_segments(template['text'])
+    total = sum(map(len, segments))
+    slots = _form_slots(source)
+    label = re.match(r'^([^，。；：:]{1,18})[：:]', source)
+    matcher = difflib.SequenceMatcher(None, '', source)
+
+    def score_text(other):
+        value = other.get('norm', '')
+        if other['kind'] != 'paragraph' or not value:
+            return 0
+        if source == value:
+            return _EXACT_BLOCK_SCORE
+        if slots and _match_form(source, slots, value):
+            return 9
+        if not segments:
+            return 1
+        if segments_match(segments, value):
+            # 固定原文仅为子串时降低优先级，避免抢占后续完整匹配。
+            if source.endswith(('：', ':')) and value.startswith(source):
+                return 8
+            return 5 if source in value else 8
+        if label and value.startswith((label[1]+'：', label[1]+':')):
+            return 4
+        if len(segments) > 1 and total >= 8:
+            covered = sum(len(seg) for seg in segments if seg in value)
+            if covered >= max(8, .6 * total):
+                return 4
+        matcher.set_seq1(value)
+        if matcher.real_quick_ratio() < .62 or matcher.quick_ratio() < .62:
+            return 0
+        ratio = matcher.ratio()
+        return 3 + round(5 * (ratio-.62)) if ratio >= .62 else 0
+
+    return score_text
+
+
+def _align_interval(left, right, start, stop):
+    """加权顺序匹配。只保存每行的有效区间及回溯方向。"""
+    a, b = start
+    n, m = stop[0]-a, stop[1]-b
+    if not n or not m:
+        return [(a+i, None) for i in range(n)] + [(None, b+j) for j in range(m)]
+
+    # 大区间沿两端连线保留搜索带。相邻行的搜索带重叠，长短不等时也可回溯。
+    radius = m if n*m <= _FULL_ALIGNMENT_CELLS else _ALIGNMENT_RADIUS
+    previous = {}
+    trace = []
+    for i in range(1, n+1):
+        score = _block_scorer(left[a+i-1])
+        low = max(0, (i-1)*m//n - radius)
+        high = min(m, i*m//n + radius)
+        directions = bytearray(high-low+1)
+        current = {}
+        for j in range(low, high+1):
+            best = previous.get(j, 0 if i == 1 else -1)
+            if current.get(j-1, -1) > best:
+                best = current[j-1]
+                directions[j-low] = 1
+            if j:
+                base = previous.get(j-1, 0 if i == 1 else -1)
+                if base >= 0 and base + _EXACT_BLOCK_SCORE > best:
+                    weight = score(right[b+j-1])
+                    if weight and base+weight > best:
+                        best = base+weight
+                        directions[j-low] = 2
+            current[j] = best
+        trace.append((low, directions))
+        previous = current
+
+    pairs = []
+    i, j = n, m
+    while i or j:
+        if i:
+            low, directions = trace[i-1]
+            action = directions[j-low]
+        else:
+            action = 1
+        if action == 2:
+            pairs.append((a+i-1, b+j-1))
+            i -= 1
+            j -= 1
+        elif action == 1:
+            pairs.append((None, b+j-1))
+            j -= 1
+        else:
+            pairs.append((a+i-1, None))
+            i -= 1
+    return pairs[::-1]
+
+
+def _align_section_items(left, right):
+    """完整保留两侧顺序；None 表示这一侧缺少对应块。"""
+    start = (0, 0)
+    for stop in _paragraph_anchors(left, right) + [(len(left), len(right))]:
+        ops = _align_interval(left, right, start, stop)
+        if (start[0] > 0 and stop[0] < len(left) and len(ops) == 2
+                and stop == (start[0]+1, start[1]+1)
+                and left[start[0]].get('norm') and right[start[1]].get('norm')):
+            # 两个可靠边界间各剩一段，同行展示大幅改写。后续仍须做固定内容判定。
+            ops = [start]
+        yield from ops
+        if stop[0] < len(left):
+            yield stop
+        start = (stop[0]+1, stop[1]+1)
+
+
 def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
     findings = []
     rows = []
@@ -1443,7 +1608,6 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             })
             add_row(rows, 'pair', t=t_title, b=b_title, status='changed', note='章节标题修改')
 
-    j = 0
     format_changes = []
     added_paragraphs = 0
     added_tables = 0
@@ -1468,17 +1632,14 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             kw['b_images'] = bb['image_urls']
         return kw
 
-    for ti, tb in enumerate(t_items):
+    for ti, bi in _align_section_items(t_items, b_items):
+        if ti is None:
+            add_bid_extra(b_items[bi])
+            continue
+        tb = t_items[ti]
+        bb = b_items[bi] if bi is not None else None
         if tb['kind'] == 'table':
-            best_k = None
-            best_score = 0.0
-            for k in range(j, len(b_items)):
-                if b_items[k]['kind'] != 'table':
-                    continue
-                sc = table_score(tb, b_items[k])
-                if sc > best_score:
-                    best_score, best_k = sc, k
-            if best_k is None or best_score < 0.55:
+            if bb is None:
                 missing_tables += 1
                 findings.append({
                     'severity': 'critical',
@@ -1487,9 +1648,6 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 })
                 add_row(rows, 'table_missing', t=tb.get('rows', []), md=tb.get('nr', 0), nd=tb.get('nc', 0), status='missing')
                 continue
-            for k in range(j, best_k):
-                add_bid_extra(b_items[k])
-            bb = b_items[best_k]
             t_findings, t_fills, t_rows = compare_table_rows(tb, bb, with_rows=True)
             findings.extend(t_findings)
             fills += t_fills
@@ -1503,64 +1661,28 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                     'message': f'表格行列数与模板不同：模板有效 {t_meaningful}行×{tb.get("nc")}列 → 我方有效 {b_meaningful}行×{bb.get("nc")}列，请核对是否仅因填写/增补行。',
                 })
             rows.extend(t_rows)
-            j = best_k + 1
             continue
 
         # Image-only template paragraph
         t_text = tb.get('text', '')
         t_norm = tb.get('norm', '')
         if not t_text.strip() and (tb.get('images') or 0) > 0:
-            matched_k = None
-            for k in range(j, len(b_items)):
-                bb = b_items[k]
-                if bb['kind'] != 'paragraph':
-                    continue
-                if not bb.get('text', '').strip() and (bb.get('images') or 0) > 0:
-                    matched_k = k
-                    break
-            if matched_k is not None:
-                for k in range(j, matched_k):
-                    add_bid_extra(b_items[k])
-                bb = b_items[matched_k]
+            if bb is not None:
                 t_imgs = tb.get('image_urls', [])
                 b_imgs = bb.get('image_urls', [])
                 same = (tb.get('images') or 0) == (bb.get('images') or 0)
                 add_row(rows, 'image_pair', t_images=t_imgs, b_images=b_imgs,
                         status='same' if same else 'filled', note='' if same else '图片数量不同')
-                j = matched_k + 1
             else:
                 add_row(rows, 'image_missing', t_images=tb.get('image_urls', []), status='missing', note='模板图片/签章缺失')
             continue
 
-        segs = fixed_segments(t_text)
-        form_slots = _form_slots(t_norm)
-        # 缺少本行时，不能跨过下一条已知固定段落去抢后面的同名字段（例如第二个日期）。
-        following = t_items[ti+1] if ti+1 < len(t_items) else {}
-        anchor = following.get('norm') if following.get('kind') == 'paragraph' else None
-        limit = len(b_items)
-        matched_k = None
-        for k in range(j, len(b_items)):
-            bb = b_items[k]
-            if bb['kind'] != 'paragraph':
-                continue
-            if not bb.get('norm', '') and (bb.get('images') or 0) > 0:
-                continue
-            if form_slots and anchor and anchor != t_norm and bb.get('norm') == anchor:
-                limit = k
-                break
-            if (segments_match(segs, bb.get('norm', '')) or
-                    (form_slots and _match_form(t_norm, form_slots, bb['norm']))):
-                matched_k = k
-                break
-        if matched_k is not None:
-            for k in range(j, matched_k):
-                add_bid_extra(b_items[k])
-            bb = b_items[matched_k]
-            b_text = bb.get('text', '')
-            parsed = analyze_paragraph_match(t_text, b_text)
-            t_parts = parsed['t_parts'] if parsed else None
-            b_parts = parsed['b_parts'] if parsed else None
-            if parsed and parsed.get('has_extra'):
+        parsed = analyze_paragraph_match(t_text, bb['text']) if bb is not None else None
+        if parsed is not None:
+            b_text = bb['text']
+            t_parts = parsed['t_parts']
+            b_parts = parsed['b_parts']
+            if parsed.get('has_extra'):
                 add_extra = next((p['text'] for p in parsed['b_parts'] if p['kind'] == 'extra'), '')
                 findings.append({
                     'severity': 'manual_review',
@@ -1569,7 +1691,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 })
             if t_norm == bb.get('norm', ''):
                 add_row(rows, 'pair', t=t_text, b=b_text, status='same', t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
-            elif parsed and parsed.get('has_extra'):
+            elif parsed.get('has_extra'):
                 add_row(rows, 'pair', t=t_text, b=b_text, status='review', note='固定文字外有新增内容',
                         t_parts=t_parts, b_parts=b_parts, **image_kwargs(tb, bb))
             else:
@@ -1578,32 +1700,10 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             diffs = compare_formats(tb.get('fmt', {}), bb.get('fmt', {}))
             if diffs and t_norm == bb.get('norm', ''):
                 format_changes.append({'text': t_text[:40], 'fields': diffs})
-            j = matched_k + 1
             continue
 
-        # Try to find a tampered paragraph with high similarity
-        best_k = None
-        best_ratio = 0.0
-        seg_chars = sum(len(s) for s in segs)
-        for k in range(j, limit):
-            bb = b_items[k]
-            if bb['kind'] != 'paragraph':
-                continue
-            if not bb.get('norm', '') and (bb.get('images') or 0) > 0:
-                continue
-            b_norm = bb.get('norm', '')
-            ratio = difflib.SequenceMatcher(None, t_norm, b_norm).ratio()
-            covered = sum(len(s) for s in segs if s in b_norm)
-            if seg_chars and covered >= 8:
-                coverage = covered / seg_chars
-                if coverage >= 0.6:
-                    ratio = max(ratio, 0.63)
-            if ratio > best_ratio:
-                best_ratio, best_k = ratio, k
-        if best_k is not None and best_ratio >= 0.62:
-            for k in range(j, best_k):
-                add_bid_extra(b_items[k])
-            bb = b_items[best_k]
+        if bb is not None:
+            segs = fixed_segments(t_text)
             missing_segs = [s for s in segs if s not in bb.get('norm', '')]
             findings.append({
                 'severity': 'critical',
@@ -1616,7 +1716,6 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             diffs = compare_formats(tb.get('fmt', {}), bb.get('fmt', {}))
             if diffs:
                 format_changes.append({'text': t_text[:40], 'fields': diffs})
-            j = best_k + 1
             continue
 
         # Template paragraph missing
@@ -1635,10 +1734,6 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
                 'message': f'模板固定内容在我方文件中缺失："{t_text[:90]}"',
             })
             add_row(rows, 'missing', t=t_text, status='missing', note='固定内容缺失')
-
-    # Remaining bid content is added
-    for k in range(j, len(b_items)):
-        add_bid_extra(b_items[k])
 
     if added_tables:
         findings.append({

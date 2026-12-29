@@ -163,6 +163,93 @@ class RegressionTests(unittest.TestCase):
         rows = word.analyze_pair(*paths)['sections'][0]['rows']
         self.assertEqual([r['status'] for r in rows],['missing','same','filled'])
 
+    def test_repeated_field_after_modified_clause(self):
+        label = '日期：XX年XX月XX日'
+        clause = '应答人应在规定期限内完成所有现场服务工作。'
+        signed = '日期：2025年1月2日'
+        left = [label, clause, '签署说明', label]
+        right = [clause.replace('所有', '部分'), '签署说明', signed]
+        result = self.compare_paragraphs(left, right)
+        rows = result["sections"][0]["rows"]
+        self.assertEqual([r["status"] for r in rows], ["missing", "changed", "same", "filled"])
+        self.assertEqual(rows[-1]["b"], signed)
+        self.assertEqual(result["summary"]["critical"], 2)
+        self.assertEqual(result["summary"]["fill_count"], 1)
+
+    def test_isolated_rewrite_is_aligned_but_critical(self):
+        start = '本文件适用于本次项目的全部服务范围。'
+        end = '我方确认遵守上述约定并承担相应责任。'
+        result = self.compare_paragraphs([start, '提供三年免费维护。', end],
+                                         [start, '一切费用由采购人承担。', end])
+        rows = result['sections'][0]['rows']
+        self.assertEqual([r['type'] for r in rows], ['pair']*3)
+        self.assertEqual(rows[1]['status'], 'changed')
+        self.assertEqual(rows[1]['b_parts'][0]['kind'], 'bad')
+        self.assertEqual(result['summary']['critical'], 1)
+        self.assertEqual(result['findings'][0]['rule_id'], 'FIXED_TEXT_CHANGED')
+        self.assertEqual(result['findings'][0]['source_file'], 'candidate.docx')
+        self.assertIn('一切费用由采购人承担。', word.render_html(result))
+        json.dumps(result)
+
+    def test_similar_insertion_does_not_take_original(self):
+        text = '接受条款'
+        result = self.compare_paragraphs([text, '签名：'], ['不接受条款', text, '签名：示例'])
+        rows = result['sections'][0]['rows']
+        self.assertEqual([r['type'] for r in rows], ['added', 'pair', 'pair'])
+        self.assertEqual(rows[1]['b'], text)
+        self.assertIn('ADDED_CONTENT', {f['rule_id'] for f in result['findings']})
+        review = self.compare_paragraphs([text], ['不接受条款'])
+        self.assertEqual(review['sections'][0]['rows'][0]['status'], 'review')
+
+    def compare_paragraphs(self, template, candidate):
+        paths = [self.root/'template.docx', self.root/'candidate.docx']
+        for path, values in zip(paths, [template, candidate]):
+            doc = Document()
+            if path == paths[0]:
+                doc.add_paragraph('第六章 投标文件格式')
+            doc.add_paragraph('一、商务应答函')
+            for text in values:
+                doc.add_paragraph(text)
+            doc.add_paragraph('二、其他说明')
+            doc.add_paragraph('我方承诺履行本项目采购文件中约定的全部责任和义务，保证所有文件真实、完整，并严格遵守各项规定。')
+            doc.save(path)
+        return word.analyze_pair(*paths)
+
+    def test_unrelated_insert_and_deletion_stay_separate(self):
+        shared = '双方均须遵守以下服务要求。'
+        result = self.compare_paragraphs(['中标后应预缴保证金。', shared], [shared, '附加说明见附录。'])
+        rows = result['sections'][0]['rows']
+        self.assertEqual([row['type'] for row in rows], ['missing', 'pair', 'added'])
+        self.assertEqual({f['rule_id'] for f in result['findings']},
+                         {'TEMPLATE_TEXT_MISSING', 'ADDED_CONTENT'})
+
+    def test_same_label_is_not_necessarily_a_fill(self):
+        result = self.compare_paragraphs(['交付期限：收到通知后十个工作日内。'], ['交付期限：另行协商。'])
+        row = result['sections'][0]['rows'][0]
+        self.assertEqual((row['type'], row['status']), ('pair', 'changed'))
+        self.assertEqual(result['summary']['critical'], 1)
+        self.assertEqual(result['summary']['fill_count'], 0)
+
+    def test_image_and_table_do_not_cross_fixed_paragraph(self):
+        anchor = dict(kind='paragraph', norm='以下是第二部分的证明材料。', text='以下是第二部分的证明材料。')
+        image = dict(kind='paragraph', norm='', text='', images=1)
+        table = dict(kind='table', rows=[['服务要求', '单位']], nr=1, nc=2, norm='')
+        left = [image, table, anchor, image, table]
+        right = [anchor, image, table]
+        self.assertEqual(list(word._align_section_items(left, right)),
+                         [(0,None), (1,None), (2,0), (3,1), (4,2)])
+
+    def test_long_repeated_section_preserves_both_sequences(self):
+        def paragraph(text):
+            return dict(kind='paragraph', text=text, norm=text)
+        left = [paragraph('重复条款') for _ in range(300)]
+        right = left[:150] + [paragraph('新增说明')] + left[150:]
+        ops = list(word._align_section_items(left, right))
+        self.assertEqual([i for i,j in ops if i is not None], list(range(len(left))))
+        self.assertEqual([j for i,j in ops if j is not None], list(range(len(right))))
+        self.assertEqual(ops[150], (None, 150))
+        self.assertEqual(len(ops), len(right))
+
     def test_validity_clause_in_report(self):
         template, bid = self.root / 'template.docx', self.root / 'bid.docx'
         for path, days in [(template, 180), (bid, 90)]:
