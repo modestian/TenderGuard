@@ -15,6 +15,14 @@ app=FastAPI(title="Tender Integrity Workbench",version="13.0.0")
 app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173","http://127.0.0.1:5173"],allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
 MAX_FILE=300*1024*1024
 ALLOWED={".docx",".xlsx"}
+CANCELLED=set()
+
+class JobCancelled(Exception):
+    pass
+
+def check_cancelled(job_id):
+    if job_id in CANCELLED:
+        raise JobCancelled()
 
 def read_state(job_id):
     p=JOBS/job_id/"state.json"
@@ -103,6 +111,27 @@ def get_recent_jobs(limit:int=3):
     return {"items": items[:limit]}
 
 
+@app.post("/api/smart/jobs/{job_id}/cancel")
+def cancel_smart_job(job_id:str):
+    validate_job_id(job_id)
+    state_path=JOBS/job_id/"state.json"
+    if state_path.is_file():
+        try:
+            state=json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            state={}
+        if state.get("status") in ("completed","failed"):
+            return {"ok":False,"status":state.get("status")}
+    CANCELLED.add(job_id)
+    if state_path.is_file():
+        try:
+            state=json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(cancel_requested=True,updated_at=time.time())
+            write_state(job_id,state)
+        except Exception:
+            pass
+    return {"ok":True}
+
 @app.get("/api/smart/jobs/{job_id}")
 def get_smart_job(job_id:str):
     validate_job_id(job_id)
@@ -140,6 +169,7 @@ def save_report(folder, result, render):
 
 def compare_documents(job_id, sources, filenames, trial):
     folder = JOBS/job_id
+    check_cancelled(job_id)
     word = sources[0].suffix == ".docx"
     if word:
         from smart_word_compare import analyze_volumes, render_html
@@ -150,6 +180,7 @@ def compare_documents(job_id, sources, filenames, trial):
     structure_start, structure_end = 10, (28 if trial else 98)
 
     def structure_progress(fraction, message):
+        check_cancelled(job_id)
         fraction = max(0.0, min(1.0, fraction))
         report_progress(job_id, structure_start + (structure_end-structure_start)*fraction, message, "structure")
 
@@ -161,6 +192,7 @@ def compare_documents(job_id, sources, filenames, trial):
             original = analyze_excel_pair(*sources, *assets, progress=structure_progress)
             original["bid_file"] = filenames[1]
         original["tender_file"] = filenames[0]
+        check_cancelled(job_id)
     except ValueError as exc:
         if not trial or not word:
             raise
@@ -172,19 +204,23 @@ def compare_documents(job_id, sources, filenames, trial):
         target = folder/"trial"
         try:
             from . import page_compare
+            check_cancelled(job_id)
             paths = []
             total = len(sources)
             for index, (source, name) in enumerate(zip(sources, filenames), 1):
+                check_cancelled(job_id)
                 report_progress(job_id, 28 + 40*(index-1)/total,
                                 f"正在调用 LibreOffice 渲染第 {index}/{total} 份文件：{name}（单份最长约 180 秒）", "render")
                 try:
                     paths.append(render_pdf(source, target))
                 except LibreOfficeError as exc:
                     raise ValueError(f"{name} 渲染失败：{exc}") from exc
+                check_cancelled(job_id)
                 report_progress(job_id, 28 + 40*index/total,
                                 f"已完成 LibreOffice 渲染（{index}/{total}）", "render")
 
             def page_progress(fraction, message):
+                check_cancelled(job_id)
                 fraction = max(0.0, min(1.0, fraction))
                 report_progress(job_id, 68 + 30*fraction, message, "compare")
 
@@ -198,10 +234,13 @@ def compare_documents(job_id, sources, filenames, trial):
                 save_report(target, report, page_compare.render_html)
             visual = report
             original["trial"] = {"mode":"visual", "summary":report["summary"]}
+        except JobCancelled:
+            raise
         except Exception as exc:
             if "error" in original:
                 raise ValueError(f"结构检测失败：{original['error']}。页面对照失败：{exc}") from exc
             original["trial"] = {"mode":"visual", "error":str(exc) or "页面对照失败"}
+    check_cancelled(job_id)
     report_progress(job_id, 98, "正在生成检测报告…", "report")
     if "error" in original:
         from html import escape
@@ -241,6 +280,9 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
         raise HTTPException(400,"投标分册存在同名文件，请重命名后再上传")
     job_id=job_id.strip() or uuid.uuid4().hex[:12]
     validate_job_id(job_id)
+    if job_id in CANCELLED:
+        CANCELLED.discard(job_id)
+        raise HTTPException(409,"检测已停止")
     folder=JOBS/job_id
     if folder.exists():
         raise HTTPException(409,"任务 ID 已存在，请重试")
@@ -257,6 +299,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
         for index,(upload,path) in enumerate(zip(bid_file,paths),1):
             report_progress(job_id,4+6*index/len(paths),f"正在上传投标分册（{index}/{len(paths)}）…","uploading")
             await save_upload(upload,path)
+        check_cancelled(job_id)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, *paths], [tender_file.filename, *names], trial)
         finished=time.time()
@@ -270,6 +313,10 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
         return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
+    except JobCancelled:
+        CANCELLED.discard(job_id)
+        shutil.rmtree(folder,ignore_errors=True)
+        raise HTTPException(409,"检测已停止")
     except HTTPException:
         shutil.rmtree(folder,ignore_errors=True)
         raise
@@ -285,6 +332,8 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
             "message":"智能比对失败","error":str(e),"started_at":started,
             "updated_at":finished,"finished_at":finished})
         raise HTTPException(500,f"智能比对失败：{e}")
+    finally:
+        CANCELLED.discard(job_id)
 
 
 @app.post("/api/smart/excel-detect")
@@ -295,6 +344,9 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
         raise HTTPException(400,"我方投标文件必须为 XLSX")
     job_id=job_id.strip() or uuid.uuid4().hex[:12]
     validate_job_id(job_id)
+    if job_id in CANCELLED:
+        CANCELLED.discard(job_id)
+        raise HTTPException(409,"检测已停止")
     folder=JOBS/job_id
     if folder.exists():
         raise HTTPException(409,"任务 ID 已存在，请重试")
@@ -310,6 +362,7 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
         await save_upload(tender_file,tender_path)
         report_progress(job_id,5,"正在上传投标工作簿…","uploading")
         await save_upload(bid_file,bid_path)
+        check_cancelled(job_id)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, bid_path], [tender_file.filename, bid_file.filename], trial)
         finished=time.time()
@@ -323,6 +376,10 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
         return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
+    except JobCancelled:
+        CANCELLED.discard(job_id)
+        shutil.rmtree(folder,ignore_errors=True)
+        raise HTTPException(409,"检测已停止")
     except HTTPException:
         shutil.rmtree(folder,ignore_errors=True)
         raise
@@ -338,6 +395,8 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
             "message":"智能比对失败","error":str(e),"started_at":started,
             "updated_at":finished,"finished_at":finished})
         raise HTTPException(500,f"智能比对失败：{e}")
+    finally:
+        CANCELLED.discard(job_id)
 
 
 @app.get("/api/smart/asset/{job_id}/{which}/{filename}")

@@ -19,6 +19,8 @@ const smartBusy=ref(false),smartError=ref(""),smartJobId=ref(""),smartResult=ref
 const smartProgress=reactive({percent:0,message:"",elapsed:0,indeterminate:true});
 let progressTimer:ReturnType<typeof setInterval>|undefined,progressTicker:ReturnType<typeof setInterval>|undefined;
 let progressRun=0,progressPolling=false,progressStartedAt=0;
+let detectRun=0;
+const smartNotice=ref("");
 const trialEnabled=ref(false),trialResult=ref<any>(null),structureError=ref("");
 const recentJobs=ref<any[]>([]),recentLoading=ref(false);
 const smartDrag=ref<"tender"|"bid"|"">("");
@@ -164,7 +166,7 @@ async function loadRecentJobs(){
 async function openRecent(job:any){
  if(smartBusy.value||!job?.job_id)return;
  const run=++restoreRun;
- smartBusy.value=true;clearReport();resetProgress("正在加载最近检测结果…");
+ smartBusy.value=true;smartNotice.value="";clearReport();resetProgress("正在加载最近检测结果…");
  try{
   setJobParam(job.job_id);
   const {data}=await api.get(`/smart/report/${job.job_id}`,{timeout:30000});
@@ -220,6 +222,7 @@ function startProgressPolling(jobId:string){
 }
 function setFiles(which:"tender"|"bid",files:File[],append=false){
  if(smartBusy.value)return;
+ smartNotice.value="";
  const next=append?[...smartBids.value,...files]:files;
  let error="";
  if(next.some(f=>!f.size||f.size>300*1024*1024))error="文件不能为空，单个文件不能超过 300 MB";
@@ -239,21 +242,26 @@ function removeVolume(index:number){
 }
 async function startSmartDetect(){
  if(!smartReady.value||smartBusy.value)return;
- smartBusy.value=true;clearReport();resetProgress("正在创建检测任务…");
+ const run=++detectRun;
+ smartBusy.value=true;smartNotice.value="";clearReport();resetProgress("正在创建检测任务…");
  try{
   let jobId="";
   try{
    const {data:job}=await api.post("/smart/jobs");
+   if(run!==detectRun)return;
    jobId=job?.job_id||"";
   }catch(e:any){
+   if(run!==detectRun)return;
    if(e?.response?.status!==404)throw e;
   }
+  if(run!==detectRun)return;
   const fd=new FormData();
   fd.append("tender_file",smartTender.value!);
   for(const file of smartBids.value)fd.append("bid_file",file);
   if(trialEnabled.value)fd.append("trial","true");
   if(jobId){
    fd.append("job_id",jobId);
+   smartJobId.value=jobId;
    setJobParam(jobId);
    smartProgress.message="正在上传文件…";
    startProgressPolling(jobId);
@@ -262,6 +270,7 @@ async function startSmartDetect(){
   }
   const endpoint=fileKind(smartTender.value)==="xlsx"?"/smart/excel-detect":"/smart/word-detect";
   const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?3600000:600000});
+  if(run!==detectRun)return;
   stopProgressPolling();
   smartProgress.percent=100;smartProgress.message="检测完成";
   structureError.value=data.result.error||"";
@@ -275,9 +284,27 @@ async function startSmartDetect(){
   if(structureError.value)smartError.value="结构检测未完成："+structureError.value+(trialResult.value?"。可手动打开「页面对照」。":"");
   await initializeReport();
  }catch(e:any){
+  if(run!==detectRun)return;
   const detail=e?.response?.data?.detail;
   smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"智能检测失败");
- }finally{stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;void loadRecentJobs();}
+ }finally{
+  if(run===detectRun){stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;void loadRecentJobs();}
+ }
+}
+async function stopSmartDetect(){
+ if(!smartBusy.value)return;
+ detectRun++;
+ restoreRun++;
+ const jobId=smartJobId.value||new URL(window.location.href).searchParams.get("job")||"";
+ stopProgressPolling();
+ smartBusy.value=false;
+ smartProgress.indeterminate=false;
+ resetProgress();
+ clearReport();
+ if(jobId&&/^[a-f0-9]{12}$/.test(jobId)){
+  try{await api.post(`/smart/jobs/${jobId}/cancel`,null,{timeout:5000});}catch{/* 任务可能已结束或已清理 */}
+ }
+ smartNotice.value="已停止检测，可重新选择文件后开始检测。";
 }
 async function initializeReport(){
  stackSheets.value=isExcel.value&&alignedSections.value.some(s=>s.rows?.some((r:any)=>r.cols>=8));
@@ -299,7 +326,7 @@ async function applyJobResult(jobId:string,result:any){
  structureError.value=result?.error||"";
  smartResult.value=structureError.value?null:result;
  smartJobId.value=jobId;
- trialResult.value=await fetchTrialReport(jobId);
+ trialResult.value=result?.trial?await fetchTrialReport(jobId):null;
  smartProgress.percent=100;smartProgress.message="检测完成";smartProgress.indeterminate=false;
  if(structureError.value){
   smartError.value="结构检测未完成："+structureError.value+(trialResult.value?"。可手动打开「页面对照」。":"");
@@ -371,7 +398,7 @@ async function restoreJobFromUrl(){
   setJobParam("");
  }
 }
-function resetSmart(){smartTender.value=null;smartBids.value=[];clearReport();resetProgress();activeAlignedId.value="";activeView.value="home";syncHistoryState("home");}
+function resetSmart(){smartTender.value=null;smartBids.value=[];smartNotice.value="";clearReport();resetProgress();activeAlignedId.value="";activeView.value="home";syncHistoryState("home");}
 async function loadOfficeStatus(){
  if(officeStatusLoading.value)return;
  officeStatusLoading.value=true;
@@ -548,6 +575,7 @@ function assetUrl(url:string){return url;}
     </section>
     <el-alert v-if="smartTender&&smartBid&&!smartReady" title="招标模板和投标文件格式不一致，请统一使用 DOCX 或 XLSX" type="warning" show-icon :closable="false"/>
     <el-alert v-if="smartError" :title="smartError" type="error" show-icon @close="smartError=''"/>
+    <el-alert v-if="smartNotice" :title="smartNotice" type="info" show-icon @close="smartNotice=''"/>
     <div class="trial-option">
      <el-checkbox v-model="trialEnabled" :disabled="smartBusy||!officeStatus?.available">LibreOffice 页面对照（试运行）</el-checkbox>
      <span v-if="officeStatus?.available">额外渲染耗时较长。Word 可点击章节风险查看原页，Excel 可查看打印页差异。</span>
@@ -557,6 +585,7 @@ function assetUrl(url:string){return url;}
      <div class="hint">支持 DOCX 分册或单份 XLSX，单个文件最大 300 MB</div>
      <div class="smart-buttons">
       <el-button v-if="smartTender||smartBid" :disabled="smartBusy" @click="resetSmart">清空</el-button>
+      <el-button v-if="smartBusy" size="large" @click="stopSmartDetect">停止检测</el-button>
       <el-button type="primary" size="large" :loading="smartBusy" :disabled="!smartReady" @click="startSmartDetect">{{smartBusy?"正在比对…":"开始检测"}}<svg v-if="!smartBusy" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></el-button>
      </div>
     </div>
