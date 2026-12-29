@@ -149,6 +149,24 @@ class RegressionTests(unittest.TestCase):
         self.assertIsNone(word.analyze_paragraph_match('日期：2025年1月1日','日期：2025年2月2日'))
         self.assertIsNone(word.analyze_paragraph_match(pairs[1][0],pairs[1][1].replace('法定代表人','代理人')))
 
+    def test_agency_addressee_is_one_filled_row(self):
+        field = '（代理机构单位全称 ）：'
+        name = '示例招标有限公司：'
+        clause = '我公司为贵公司代理的（项目名称）询比项目的响应供应商。'
+        actual = clause.replace('（项目名称）', '示例工程')
+        result = self.compare_paragraphs([field,clause], [name,actual])
+        rows = result['sections'][0]['rows']
+        self.assertEqual([(r['type'],r['status']) for r in rows], [('pair','filled')]*2)
+        self.assertEqual(rows[0]['b_parts'], [
+            {'kind':'fill','text':name[:-1]}, {'kind':'fixed','text':'：'}])
+        self.assertEqual(result['summary']['critical'],0)
+        self.assertEqual(result['summary']['fill_count'],2)
+        for invalid in ['供应商名称：', '：', '示例招标有限公司：另加条件', '示例招标有限公司']:
+            self.assertIsNone(word.analyze_paragraph_match(field, invalid))
+        self.assertIsNone(word.analyze_paragraph_match('致'+field, '送'+name))
+        missing = self.compare_paragraphs([field,clause], [actual])
+        self.assertEqual([r['type'] for r in missing['sections'][0]['rows']], ['missing','pair'])
+
     def test_missing_date_cannot_consume_later_date(self):
         label = '日期：XX年XX月XX日'
         paths = []
