@@ -34,7 +34,16 @@ button{color:inherit}
 .nav-item em.crit{background:var(--red-soft);color:#b12828}
 .local{margin-left:0;gap:7px;color:var(--text-2);font-size:13px;white-space:nowrap}
 .local svg,.drop-action svg,.smart-buttons svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
-.history-toggle{display:flex;align-items:center;gap:6px;margin-left:auto;border:1px solid var(--border);background:white;color:var(--text-2);border-radius:4px;padding:6px 10px;font-size:13px;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+.topbar-actions{display:flex;align-items:center;gap:10px;margin-left:auto;flex:0 0 auto}
+.history-toggle{display:flex;align-items:center;gap:6px;border:1px solid var(--border);background:white;color:var(--text-2);border-radius:4px;padding:6px 10px;font-size:13px;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+.help-toggle{width:30px;height:30px;padding:0;display:grid;place-items:center;border:1px solid var(--border);border-radius:50%;background:white;color:var(--text-2);font:600 15px/1 Georgia,serif;cursor:pointer;flex:0 0 auto}
+.help-toggle:hover{border-color:var(--blue);background:var(--blue-soft);color:var(--blue)}
+.guide-panel h3{margin:0 0 10px;font-size:15px}
+.guide-item{padding:9px 0;border-top:1px solid var(--border)}
+.guide-item:first-of-type{border-top:0;padding-top:0}
+.guide-item b{font-size:13px;color:var(--text)}
+.guide-item p{margin:4px 0 0;font-size:12px;line-height:1.6;color:var(--text-2)}
+.guide-item.current b{color:var(--blue)}
 .history-toggle span{font:600 12px var(--mono);background:var(--bg-soft);color:var(--text-2);border-radius:3px;padding:1px 6px}
 .history-toggle:hover,.history-toggle.active{border-color:var(--blue);color:var(--blue)}
 .shell-body{flex:1;min-height:0;display:flex;overflow:hidden}
@@ -76,9 +85,6 @@ main{flex:1;min-width:0;min-height:0;max-width:var(--page-max);width:100%;margin
 .view-fill{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .visual-view{padding-bottom:12px}
 .upload-home{max-width:1040px;margin:0 auto;padding-top:0}
-.view-title-bar{flex:0 0 auto;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin:0 0 14px}
-.view-title-bar h1{margin:0;font-size:28px;line-height:1.4;font-weight:600;letter-spacing:-.01em;color:var(--text)}
-.view-title-bar p{color:var(--text-2);margin:6px 0 0;font-size:13px;line-height:1.7}
 .formats p{color:var(--text-2);margin:8px 0 0;line-height:1.7}
 .upload-panel{background:white;border:1px solid var(--border);border-radius:6px;margin-top:0;box-shadow:0 2px 5px #20396306}
 .smart-uploads,.formats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;padding:28px}
@@ -205,6 +211,7 @@ footer{text-align:center;padding:24px 0 28px;line-height:1.6}
 /* ===== Risk list view ===== */
 .view-page{margin:0 0 20px}
 .risks-view .view-page{flex:1;min-height:0;display:flex;flex-direction:column;margin:0}
+.risk-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;flex-wrap:wrap;flex:0 0 auto;margin:0 0 12px}
 .risks-view .smart-cards,.risks-view .auto-info{flex:0 0 auto}
 .smart-cards{display:grid;grid-template-columns:repeat(6,1fr);gap:1px;background:var(--border);border:1px solid var(--border);border-radius:4px;overflow:hidden}
 .smart-cards>div{background:white;padding:16px;display:flex;flex-direction:column-reverse;gap:6px}
@@ -320,11 +327,12 @@ footer{text-align:center;padding:24px 0 28px;line-height:1.6}
   .topbar-inner{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0;grid-template-rows:56px 44px}
   .brand{grid-area:1/1;font-size:16px}
   .brand svg{width:26px}
-  .history-toggle{grid-area:1/2;justify-self:end;margin-left:0;padding:5px 8px;font-size:12px}
+  .topbar-actions{grid-area:1/2;justify-self:end;margin-left:0;gap:6px}
+  .history-toggle{padding:5px 8px;font-size:12px}
+  .help-toggle{width:28px;height:28px}
   .local{display:none}
   .main-nav{grid-column:1/-1;justify-content:space-between;gap:0}
   .nav-item{font-size:14px}
-  .view-title-bar h1{font-size:23px}
   .smart-uploads,.formats{grid-template-columns:1fr;gap:22px}
   .smart-uploads,.smart-actions{padding:16px}
   .smart-drop{min-height:164px;padding:14px}
@@ -336,7 +344,7 @@ footer{text-align:center;padding:24px 0 28px;line-height:1.6}
   .nav-current{min-width:0}
   .aligned-header{font-size:12px}
 
-  .view-title-bar{flex-direction:column;align-items:flex-start;gap:10px}
+  .risk-actions{justify-content:flex-start}
   .smart-cards{grid-template-columns:repeat(2,1fr)}
   .sec-head{flex-direction:column;align-items:flex-start}
   .sec-meta{justify-content:flex-start}

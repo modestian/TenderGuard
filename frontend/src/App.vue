@@ -42,8 +42,12 @@ const activeView=ref<"home"|"compare"|"risks"|"visual">("home");
 const officeStatus=ref<{available:boolean;path?:string|null;message:string}|null>(null),officeStatusLoading=ref(false);
 const smartReady=computed(()=>!!smartTender.value&&!!smartBid.value&&fileKind(smartTender.value)===fileKind(smartBid.value));
 const isExcel=computed(()=>smartResult.value?.kind==="excel"||(!smartResult.value&&fileKind(smartTender.value||smartBid.value)==="xlsx"));
-const viewTitle=computed(()=>activeView.value==="home"?"文件比对":activeView.value==="compare"?(isExcel.value?"工作表对照":"章节对照"):activeView.value==="risks"?(isExcel.value?"风险清单与工作表明细":"风险清单与章节明细"):"页面对照");
-const viewSubtitle=computed(()=>activeView.value==="home"?"上传一份招标模板。Word 商务、技术和报价分册可一起上传，系统将合并核对章节。":activeView.value==="compare"?(isExcel.value?"按工作表核对招标模板与投标工作簿，高亮处为填写或差异内容。":"按章节核对招标模板与投标文件，高亮处为填写或差异内容。"):activeView.value==="risks"?`点击风险项查看对应${isExcel.value?"工作表":"章节"}，请逐项确认严重风险和人工复核项。`:(isExcel.value?"按打印页配对模板与投标工作簿，查看页面文字与画面差异。":"按章节定位原页，对照模板与投标文件的渲染页面。"));
+const guides=[
+ {view:"home",title:"智能检测",text:"上传一份招标模板；Word 商务、技术和报价分册可一起上传，系统会合并核对章节。按需勾选「LibreOffice 页面对照」后开始检测。"},
+ {view:"compare",title:"章节 / 工作表对照",text:"按章节或工作表核对模板与投标文件，高亮处为填写或差异内容，可点击查看原页。"},
+ {view:"risks",title:"风险清单",text:"点击风险项查看对应章节或工作表，请逐项确认严重风险和人工复核项。"},
+ {view:"visual",title:"页面对照",text:"Word 按章节定位原页，Excel 按打印页配对，查看页面文字与画面差异。"}
+];
 const stackSheets=ref(false);
 const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
 const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在定位模板章节并核对投标文件，大文件可能需要几分钟…");
@@ -624,8 +628,21 @@ function assetUrl(url:string){return url;}
     <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单<em v-if="smartResult?.summary?.critical" class="crit">{{smartResult.summary.critical}}</em><em v-else-if="smartResult" class="warn">{{smartResult.findings?.length||0}}</em></button>
     <button class="nav-item" :class="{active:activeView==='visual'}" :disabled="!trialResult" @click="goView('visual')">页面对照</button>
    </nav>
-   <button type="button" class="history-toggle" :class="{active:historyOpen}" :aria-expanded="historyOpen" aria-controls="history-sidebar" @click="historyOpen=!historyOpen">历史记录<span>{{recentJobs.length}}</span></button>
-   <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>本地工作台</span>
+   <div class="topbar-actions">
+    <button type="button" class="history-toggle" :class="{active:historyOpen}" :aria-expanded="historyOpen" aria-controls="history-sidebar" @click="historyOpen=!historyOpen">历史记录<span>{{recentJobs.length}}</span></button>
+    <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>本地工作台</span>
+    <el-popover placement="bottom-end" :width="360" trigger="click" popper-class="guide-popover">
+     <template #reference>
+      <button type="button" class="help-toggle" aria-label="操作指导" title="操作指导">?</button>
+     </template>
+     <div class="guide-panel">
+      <h3>操作指导</h3>
+      <div v-for="g in guides" :key="g.view" class="guide-item" :class="{current:g.view===activeView}">
+       <b>{{g.title}}</b><p>{{g.text}}</p>
+      </div>
+     </div>
+    </el-popover>
+   </div>
   </div>
  </header>
  <div class="shell-body">
@@ -660,17 +677,6 @@ function assetUrl(url:string){return url;}
    <div class="history-foot">任务文件与报告保存在项目 temp/ 目录</div>
   </aside>
   <main>
-  <header class="view-title-bar">
-   <div>
-    <h1>{{viewTitle}}</h1>
-    <p v-if="viewSubtitle">{{viewSubtitle}}</p>
-   </div>
-   <div v-if="activeView==='risks'&&smartResult" class="smart-buttons">
-    <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
-    <el-button plain @click="goView('compare')">返回{{isExcel?"工作表":"章节"}}对照</el-button>
-    <el-button type="primary" plain @click="openSmartHtml">打开完整报告 ↗</el-button>
-   </div>
-  </header>
   <el-alert v-if="smartResult?.trial?.error&&activeView!=='home'" type="warning" :closable="false" :title="'页面对照失败，已保留结构检测。'+smartResult.trial.error"/>
   <el-alert v-if="structureError&&activeView==='visual'" type="warning" :closable="false" :title="'结构检测未完成，仅显示渲染页。'+structureError"/>
   <div v-show="activeView==='visual'" class="view-fill visual-view">
@@ -874,6 +880,11 @@ function assetUrl(url:string){return url;}
   <div v-else-if="activeView==='risks'" class="view-fill risks-view">
   <template v-if="smartResult">
    <section class="view-page">
+   <div class="risk-actions">
+    <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
+    <el-button plain @click="goView('compare')">返回{{isExcel?"工作表":"章节"}}对照</el-button>
+    <el-button type="primary" plain @click="openSmartHtml">打开完整报告 ↗</el-button>
+   </div>
    <div class="smart-cards risk-summary">
     <div><strong>{{smartSummary.template_sections}}</strong><small>{{isExcel?"工作表":"模板章节"}}</small></div>
     <div><strong>{{smartSummary.matched_sections}}</strong><small>{{isExcel?"已匹配工作表":"已匹配章节"}}</small></div>

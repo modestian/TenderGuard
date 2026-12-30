@@ -238,6 +238,19 @@ def save_report(folder, result, render):
     (folder/"smart_report.html").write_text(render(result),encoding="utf-8")
 
 
+def render_report_document(result):
+    if "error" in result:
+        from html import escape
+        return '<meta charset="utf-8"><p>结构检测未完成：' + escape(result["error"]) + '</p>'
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0,str(ROOT))
+    if str(result.get("tender_file", "")).lower().endswith(".xlsx"):
+        from smart_excel_compare import render_html
+    else:
+        from smart_word_compare import render_html
+    return render_html(result)
+
+
 def compare_documents(job_id, sources, filenames, trial):
     folder = JOBS/job_id
     check_cancelled(job_id)
@@ -507,8 +520,19 @@ def get_smart_report(job_id:str, trial:bool=False):
 @app.get("/api/smart/report/{job_id}/html")
 def get_smart_report_html(job_id:str, trial:bool=False):
     validate_job_id(job_id)
-    p=JOBS/job_id/("trial" if trial else ".")/"smart_report.html"
-    if not p.exists(): raise HTTPException(404,"智能比对报告不存在")
+    base=JOBS/job_id/("trial" if trial else ".")
+    report_path=base/"smart_report.json"
+    html_path=base/"smart_report.html"
+    if not report_path.exists() or not html_path.exists(): raise HTTPException(404,"智能比对报告不存在")
+    result=json.loads(report_path.read_text(encoding="utf-8"))
     if trial:
-        return FileResponse(p, media_type="text/html", headers={"Content-Security-Policy":"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"})
-    return FileResponse(p,media_type="text/html",filename=f"{job_id}-smart-report.html")
+        if result.get("mode")=="word_preview":
+            from .word_preview import render_html
+        else:
+            from .page_compare import render_html
+        body=render_html(result)
+    else:
+        body=render_report_document(result)
+    return Response(content=body,media_type="text/html",headers={
+        "Content-Security-Policy":"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",
+        "Cache-Control":"no-store"})

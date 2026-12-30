@@ -2210,60 +2210,96 @@ def _parts_html(row, side):
 
 def render_html(result):
     e = html.escape
+    trial = result.get('trial')
+    if trial and 'error' in trial:
+        visual_guide = f"页面对照失败：{trial['error']}"
+    elif trial:
+        visual = trial['summary']
+        visual_guide = (f"本次启用 LibreOffice 页面对照：模板 {visual['template_pages']} 页、"
+                        f"投标文件 {visual['bid_pages']} 页。原页需在工作台章节对照或风险清单点击「查看原页」。")
+    else:
+        visual_guide = "本次未启用 LibreOffice 页面对照；如需核对原页，可在工作台重新检测时勾选。"
+    guide = [
+        ('结果概览', '顶部统计模板章节、已匹配、严重风险、人工复核和填写/补充位置。检测结果用于辅助人工复核，不代表合规结论。'),
+        ('风险清单', '按规则列出命中项；严重风险需逐项回到原文档核对并使用人工判断。'),
+        ('章节对比', '展开章节查看模板与投标逐段对照；红色为固定文字改动或缺失，绿色为填写或补充，可点击定位对应段落。'),
+        ('页面对照', visual_guide),
+    ]
     css = """
-body{margin:0;background:#f4f2ec;color:#24313a;font-family:'Noto Sans SC','Source Han Sans SC','PingFang SC','Microsoft YaHei UI','Microsoft YaHei',sans-serif;line-height:1.65}
-.wrap{max-width:1220px;margin:0 auto;padding:34px 24px 64px}
-h1{font-family:'Noto Serif SC','Source Han Serif SC','Songti SC','SimSun',serif;font-size:26px;letter-spacing:1px;margin:0 0 8px;color:#1f3a44}
-h2,h3{font-family:'Noto Serif SC','Source Han Serif SC','Songti SC','SimSun',serif;color:#1f3a44;letter-spacing:.5px}
-.sub{color:#6f7c82;font-size:12px;margin-bottom:20px}
-.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:18px 0}
-.card{background:#fffdf9;border:1px solid #e5e0d6;border-radius:10px;padding:16px 18px;box-shadow:0 1px 2px rgba(36,49,58,.04)}
-.card b{display:block;font-family:'Noto Serif SC','Songti SC','SimSun',serif;font-size:26px;line-height:1.3;font-weight:700}
-.card small{color:#7d888c;font-size:12px;letter-spacing:.5px}
-.crit{color:#a93d32}.warn{color:#8f671f}.info{color:#2a5663}
-.panel{background:#fffdf9;border:1px solid #e5e0d6;border-radius:10px;padding:18px 20px;margin:16px 0;box-shadow:0 1px 2px rgba(36,49,58,.04)}
-.finding{padding:11px 0;border-bottom:1px solid #eee9df;font-size:13px}
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fa;color:#15243c;font-family:'Inter','PingFang SC','Microsoft YaHei UI','Microsoft YaHei',system-ui,sans-serif;font-size:14px;line-height:1.65;-webkit-font-smoothing:antialiased}
+a{color:#2056c7}
+.topbar{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid #dfe5ed}
+.topbar-inner{max-width:1220px;margin:auto;padding:0 24px;height:58px;display:flex;align-items:center;gap:16px}
+.brand{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600;letter-spacing:.3px;white-space:nowrap}
+.brand small{font-size:11px;font-weight:600;color:#2056c7;background:#ecf3ff;padding:1px 6px;border-radius:3px;letter-spacing:0}
+.meta{flex:1;min-width:0;color:#65758c;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.help{position:relative;margin-left:auto;flex:0 0 auto}
+.help summary{list-style:none;width:30px;height:30px;padding:0;display:grid;place-items:center;border:1px solid #dfe5ed;border-radius:50%;background:#fff;color:#475974;font:600 15px/1 Georgia,serif;cursor:pointer;user-select:none}
+.help summary::-webkit-details-marker{display:none}
+.help summary:hover,.help[open] summary{border-color:#2056c7;background:#ecf3ff;color:#2056c7}
+.guide-panel{position:absolute;right:0;top:calc(100% + 10px);width:340px;max-width:calc(100vw - 32px);background:#fff;border:1px solid #dfe5ed;border-radius:8px;padding:16px;box-shadow:0 10px 28px rgba(21,36,60,.14);z-index:30;white-space:normal;cursor:default}
+.guide-panel h3{margin:0 0 10px;font-size:14px;font-weight:600;color:#15243c}
+.guide-item{padding:9px 0;border-top:1px solid #dfe5ed}
+.guide-item:first-of-type{border-top:0;padding-top:0}
+.guide-item b{font-size:13px;color:#15243c}
+.guide-item p{margin:4px 0 0;font-size:12px;line-height:1.6;color:#475974}
+.wrap{max-width:1220px;margin:0 auto;padding:18px 24px 64px}
+.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:1px;background:#dfe5ed;border:1px solid #dfe5ed;border-radius:4px;overflow:hidden}
+.card{background:#fff;padding:16px;display:flex;flex-direction:column-reverse;gap:6px}
+.card b{font-family:'JetBrains Mono','SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:24px;font-weight:600;line-height:1.1}
+.card small{color:#65758c;font-size:12px;letter-spacing:.02em}
+.crit{color:#c0564f}.warn{color:#a8792f}.info{color:#2056c7}
+.auto-info{margin:10px 0 14px;background:#f1f5fa;border:1px solid #dfe5ed;border-radius:4px;padding:10px 14px;font-size:12px;color:#475974}
+.auto-info b{color:#15243c;font-weight:600}
+.panel{background:#fff;border:1px solid #dfe5ed;border-radius:4px;padding:14px 16px;margin:14px 0;box-shadow:0 1px 2px rgba(21,36,60,.04)}
+.panel h3{margin:0 0 8px;font-size:15px;font-weight:600;color:#15243c}
+.panel h3 span{font-family:'JetBrains Mono','SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:12px;font-weight:600;color:#65758c;background:#f1f5fa;border-radius:3px;padding:1px 6px;margin-left:4px}
+.finding{padding:10px 0;border-bottom:1px solid #edf0f4;font-size:13px}
 .finding:last-child{border-bottom:0}
-.tag{display:inline-block;padding:2px 9px;border-radius:4px;font-size:11px;margin-right:8px;color:#fff;letter-spacing:.5px}
-.tag.crit{background:#a93d32}.tag.warn{background:#9a7a53}.tag.info{background:#2a5663}
-details{border:1px solid #e5e0d6;border-radius:10px;margin:12px 0;background:#fffdf9;overflow:hidden;box-shadow:0 1px 2px rgba(36,49,58,.04)}
-summary{cursor:pointer;padding:13px 16px;font-weight:600;font-size:14px;color:#24313a;background:#fbf9f4}
-summary .right{float:right;font-weight:400;font-size:12px;color:#7d888c;margin-right:10px}
+.tag{display:inline-block;padding:1px 8px;border-radius:3px;font-size:11px;margin-right:7px;color:#fff;letter-spacing:.3px;line-height:1.6;white-space:nowrap}
+.tag.crit{background:#c0564f}.tag.warn{background:#a8792f}.tag.info{background:#2056c7}
+.list-title{font-size:15px;font-weight:600;color:#15243c;margin:18px 0 10px;letter-spacing:.2px}
+details.sec{border:1px solid #dfe5ed;border-radius:4px;margin:10px 0;background:#fff;overflow:hidden;box-shadow:0 1px 2px rgba(21,36,60,.04)}
+details.sec summary{cursor:pointer;padding:12px 14px;font-weight:600;font-size:14px;color:#15243c;background:#fbfcfe}
+details.sec summary .right{float:right;font-weight:400;font-size:12px;color:#65758c;margin-right:10px}
 .seg-bad{background:#fbe4e1;color:#a0322c;text-decoration:underline wavy}
 .seg-fill{background:#e4f3e4;color:#245932}
 .t .seg-fill{background:transparent;border:1px dashed #bbb;color:#666}
 .seg-extra{background:#fdf3df;color:#805200}
-tr:target{outline:2px solid #265fc3}
+tr:target{outline:2px solid #2056c7}
 table.diff{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}
-table.diff th,table.diff td{border:1px solid #ebe6dc;padding:8px 10px;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}
-table.diff th{background:#f6f3ec;text-align:left;color:#4d5a5f;font-weight:600;letter-spacing:.5px}
-table.diff td.t{width:50%;background:#fffdf9}
-table.diff td.b{width:50%;background:#fdfcf8}
+table.diff th,table.diff td{border:1px solid #e8edf4;padding:8px 10px;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}
+table.diff th{background:#f5f7fa;text-align:left;color:#475974;font-weight:600;letter-spacing:.3px}
+table.diff td.t{width:50%;background:#fff}
+table.diff td.b{width:50%;background:#fbfcfe}
 tr.filled td.b{background:#f2f8f0}tr.changed td.b{background:#fbf0ee}tr.changed td.t{background:#fbf0ee}
 tr.missing td.t{background:#fbf0ee}tr.added td.b{background:#f2f8f0}
 table.tbl{border-collapse:collapse;width:100%;font-size:11px}
-table.tbl td,table.tbl th{border:1px solid #e5e0d6;padding:5px 7px;vertical-align:top}
+table.tbl td,table.tbl th{border:1px solid #dfe5ed;padding:5px 7px;vertical-align:top}
 table.rowtbl{margin-top:2px;table-layout:fixed}
-.tcell.empty{color:#b4bbbd}
+.tcell.empty{color:#9aa6b6}
 .tcell.fill{background:#eef7ee;color:#2f6b3c}
 .tcell.bad{background:#fbe4e1;color:#a0322c;font-weight:600}
 .tcell.review{background:#fdf3df;color:#8a5a14}
-.note{color:#879195;font-size:11px;margin-top:4px}
+.note{color:#65758c;font-size:11px;margin-top:4px}
 .imgs{display:flex;gap:8px;align-items:flex-start;overflow-x:auto;padding-top:6px}
-.imgs img{flex:0 0 auto;max-height:150px;width:auto;max-width:100%;border:1px solid #ded8cc;border-radius:4px;background:#fff;padding:2px}
+.imgs img{flex:0 0 auto;max-height:150px;width:auto;max-width:100%;border:1px solid #dfe5ed;border-radius:4px;background:#fff;padding:2px}
 .imgs img:not(:only-child){max-width:calc(50% - 4px)}
-@media print{details{break-inside:avoid}summary{list-style:none}}
+.notice{margin:0 0 12px;padding:10px 14px;border:1px solid #e8c4bf;border-radius:4px;background:#fbf0ee;color:#a0322c;font-size:13px}
+@media(max-width:820px){.meta{display:none}.topbar-inner,.wrap{padding-left:14px;padding-right:14px}.cards{grid-template-columns:repeat(2,1fr)}}
+@media print{.topbar{display:none}.wrap{padding:0}details.sec{break-inside:avoid}details.sec summary{list-style:none}}
 """
-    out = [f"<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>智能比对报告</title><style>{css}</style></head><body><div class='wrap'>"]
-    out.append('<h1>投标文件智能比对报告</h1>')
-    out.append(f"<div class='sub'>招标文件：{e(result['tender_file'])} ｜ 我方文件：{e(result['bid_file'])} ｜ 生成时间：{e(result['generated_at'])}</div>")
-    if trial := result.get('trial'):
-        if 'error' in trial:
-            out.append('<p>页面对照失败：' + e(trial['error']) + '</p>')
-        else:
-            visual = trial['summary']
-            out.append(f"<p>LibreOffice 原页复核可查看模板 {visual['template_pages']} 页、"
-                       f"投标文件 {visual['bid_pages']} 页。请在工作台点击风险查看对应原页。</p>")
+    meta = e(f"招标文件：{result['tender_file']} ｜ 我方文件：{result['bid_file']} ｜ 生成时间：{result['generated_at']}")
+    out = [f"<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>智能比对报告</title><style>{css}</style></head><body>"]
+    out.append("<header class='topbar'><div class='topbar-inner'><b class='brand'>智能比对报告 <small>Word</small></b>"
+               f"<span class='meta' title='{meta}'>{meta}</span>"
+               "<details class='help'><summary aria-label='操作指导' title='操作指导'>?</summary><div class='guide-panel'><h3>操作指导</h3>")
+    for title, text in guide:
+        out.append(f"<div class='guide-item'><b>{e(title)}</b><p>{e(text)}</p></div>")
+    out.append("</div></details></div></header><div class='wrap'>")
+    if trial and 'error' in trial:
+        out.append(f"<div class='notice'>页面对照失败：{e(trial['error'])}</div>")
     s = result['summary']
     out.append("<div class='cards'>")
     for label, key, cls in [('模板章节', 'template_sections', ''), ('已匹配', 'matched_sections', ''),
@@ -2271,9 +2307,9 @@ table.rowtbl{margin-top:2px;table-layout:fixed}
                             ('填写/补充', 'fill_count', 'info')]:
         out.append(f"<div class='card {cls}'><b>{e(str(s[key]))}</b><small>{label}</small></div>")
     out.append('</div>')
-    out.append(f"<div class='panel'><b>自动定位模板章节：</b>{e(result['format_chapter']['heading'])}"
+    out.append(f"<div class='auto-info'>自动定位模板章节：<b>{e(result['format_chapter']['heading'])}</b>"
                f"（从第 {result['format_chapter']['paragraph_start']} 段开始，共 {result['format_chapter']['section_count']} 个条目）</div>")
-    out.append("<div class='panel'><h3>风险清单</h3>")
+    out.append(f"<div class='panel'><h3>风险清单 <span>{len(result['findings'])}</span></h3>")
     if not result['findings']:
         out.append('<div class="note">未发现需要提示的差异。</div>')
     for f in result['findings']:
@@ -2283,10 +2319,10 @@ table.rowtbl{margin-top:2px;table-layout:fixed}
         out.append(f"<div class='finding'><span class='tag {_badge_class(sev)}'>{label}</span>"
                    f"<b>{e(str(f.get('section_title', '')))}</b> · {e(rule_label)}<br>{e(f.get('message', ''))}</div>")
     out.append('</div>')
-    out.append("<h2 style='font-size:18px'>章节可视化对比</h2>")
+    out.append("<h2 class='list-title'>章节可视化对比</h2>")
     for sec in result['sections']:
         sev_cls = {'critical': 'crit', 'review': 'warn', 'filled': 'info', 'extra': 'warn', 'missing': 'crit'}.get(sec['status'], 'info')
-        out.append(f"<details {'open' if sec['status'] in ('critical', 'missing') else ''}><summary>"
+        out.append(f"<details class='sec' {'open' if sec['status'] in ('critical', 'missing') else ''}><summary>"
                    f"{sec['index']:02d} · {e(sec['title'])} "
                    f"{e(sec.get('source_file', '')) if len(result.get('bid_files', [])) > 1 else ''} "
                    f"<span class='tag {sev_cls}' style='float:right'>{e(sec['status_label'])}</span>"
@@ -2295,7 +2331,7 @@ table.rowtbl{margin-top:2px;table-layout:fixed}
             for f in sec['findings']:
                 sev = f.get('severity', 'info')
                 if f.get('rule_id') == 'FORMAT_OR_LAYOUT_CHANGED' and f.get('detail'):
-                    out.append(f"<details><summary>排版复核 · {e(f['message'])}</summary>")
+                    out.append(f"<details class='sec'><summary>排版复核 · {e(f['message'])}</summary>")
                     for change in f['detail']['changes']:
                         index = change['row_index']
                         target = e(f"{sec['id']}-row-{index}")
@@ -2360,5 +2396,3 @@ table.rowtbl{margin-top:2px;table-layout:fixed}
         out.append('</table></details>')
     out.append('</div></body></html>')
     return ''.join(out)
-
-
