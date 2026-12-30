@@ -18,10 +18,11 @@ class RecentJobsApiTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def make_job(self, job_id, finished_at, status='completed'):
+    def make_job(self, job_id, finished_at, status='completed', report=True):
         folder = self.root / job_id
         folder.mkdir()
-        (folder / 'smart_report.json').write_text('{}', encoding='utf-8')
+        if report:
+            (folder / 'smart_report.json').write_text('{}', encoding='utf-8')
         state = {
             'job_id': job_id,
             'status': status,
@@ -77,18 +78,32 @@ class RecentJobsApiTests(unittest.TestCase):
         self.assertFalse(failed.exists())
         self.assertFalse(stale.exists())
 
-    def test_active_job_cannot_be_deleted_or_cleaned(self):
+    def test_active_job_listed_and_history_cleanup_deferred_until_finished(self):
         now = time.time()
-        active = self.make_job('cccccccccccc', now - 100, status='running')
-        for i in range(11):
+        active = self.make_job('cccccccccccc', now + 5, status='running', report=False)
+        for i in range(10):
             self.make_job(f'{i:012x}', now - i)
         with patch.object(main, 'JOBS', self.root), patch.object(main, 'MAX_JOBS', 10), patch.object(main, 'ACTIVE_JOBS', {'cccccccccccc'}), TestClient(main.app) as client:
-            self.assertEqual(client.get('/api/smart/recent-jobs').status_code, 200)
+            data = client.get('/api/smart/recent-jobs').json()
+            ids = [item['job_id'] for item in data['items']]
+            self.assertEqual(len(ids), 11)
+            self.assertEqual(ids[0], 'cccccccccccc')
+            self.assertEqual(data['items'][0]['status'], 'running')
+            self.assertIn('000000000009', ids)
             self.assertTrue(active.exists())
             self.assertEqual(client.delete('/api/smart/jobs/cccccccccccc').status_code, 409)
             self.assertTrue(active.exists())
-            self.assertTrue((self.root / '000000000009').exists())
-            self.assertFalse((self.root / '00000000000a').exists())
+        (active / 'smart_report.json').write_text('{}', encoding='utf-8')
+        state = json.loads((active / 'state.json').read_text(encoding='utf-8'))
+        state.update(status='completed', overall_status='review_required', finished_at=now + 6, updated_at=now + 6)
+        (active / 'state.json').write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        with patch.object(main, 'JOBS', self.root), patch.object(main, 'MAX_JOBS', 10), patch.object(main, 'ACTIVE_JOBS', set()), TestClient(main.app) as client:
+            data = client.get('/api/smart/recent-jobs').json()
+            ids = [item['job_id'] for item in data['items']]
+            self.assertEqual(len(ids), 10)
+            self.assertEqual(ids[0], 'cccccccccccc')
+            self.assertFalse((self.root / '000000000009').exists())
+            self.assertTrue((self.root / '000000000008').exists())
 
 
 if __name__ == '__main__':

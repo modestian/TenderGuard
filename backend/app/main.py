@@ -101,8 +101,12 @@ def cleanup_extra_jobs():
     if not JOBS.exists():
         return removed
     completed=[]
+    active_present=False
     for folder in JOBS.iterdir():
-        if not folder.is_dir() or folder.name in ACTIVE_JOBS:
+        if not folder.is_dir():
+            continue
+        if folder.name in ACTIVE_JOBS:
+            active_present=True
             continue
         state={}
         state_path=folder/"state.json"
@@ -118,6 +122,8 @@ def cleanup_extra_jobs():
             continue
         completed.append((_job_activity(state,folder),folder.name,folder))
     completed.sort(key=lambda item:(item[0],item[1]),reverse=True)
+    if active_present:
+        return removed
     for _activity,name,folder in completed[MAX_JOBS:]:
         shutil.rmtree(folder,ignore_errors=True)
         CANCELLED.discard(name)
@@ -139,34 +145,60 @@ def get_recent_jobs(limit:int=10):
         cleanup_extra_jobs()
     except Exception:
         pass
-    items=[]
+    running_items=[]
+    completed_items=[]
     if JOBS.exists():
         for folder in JOBS.iterdir():
             if not folder.is_dir(): continue
             state_path=folder/"state.json"
-            if not state_path.is_file() or not (folder/"smart_report.json").is_file():
-                continue
+            if not state_path.is_file(): continue
             try:
                 state=json.loads(state_path.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            if state.get("status")!="completed": continue
+            status=state.get("status")
+            if status in ("running","queued"):
+                if folder.name not in ACTIVE_JOBS: continue
+                activity=_job_activity(state,folder)
+                started=state.get("started_at") or state.get("created_at") or state.get("updated_at") or state_path.stat().st_mtime
+                bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
+                ext=Path(state.get("tender_file") or "").suffix.lower()
+                running_items.append((activity,{
+                    "job_id": state.get("job_id") or folder.name,
+                    "tender_file": state.get("tender_file") or "",
+                    "bid_file": state.get("bid_file") or "、".join(bid_files),
+                    "bid_files": bid_files,
+                    "status": "running",
+                    "summary": {},
+                    "progress": state.get("progress",0),
+                    "message": state.get("message") or "",
+                    "started_at": float(started),
+                    "finished_at": 0,
+                    "has_trial": (folder/"trial"/"smart_report.json").is_file(),
+                    "kind": "excel" if ext==".xlsx" else "docx",
+                }))
+                continue
+            if status!="completed" or not (folder/"smart_report.json").is_file():
+                continue
             finished=state.get("finished_at") or state.get("updated_at") or state_path.stat().st_mtime
             bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
             ext=Path(state.get("tender_file") or "").suffix.lower()
-            items.append({
+            completed_items.append((float(finished),{
                 "job_id": state.get("job_id") or folder.name,
                 "tender_file": state.get("tender_file") or "",
                 "bid_file": state.get("bid_file") or "、".join(bid_files),
                 "bid_files": bid_files,
                 "status": state.get("overall_status") or "",
                 "summary": state.get("summary") or {},
+                "started_at": float(state.get("started_at") or finished),
                 "finished_at": float(finished),
                 "has_trial": (folder/"trial"/"smart_report.json").is_file(),
                 "kind": "excel" if ext==".xlsx" else "docx",
-            })
-    items.sort(key=lambda item: item["finished_at"] or 0, reverse=True)
-    return {"items": items[:limit]}
+            }))
+    running_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
+    completed_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
+    items=[item for _activity,item in running_items]+[item for _finished,item in completed_items[:limit]]
+    return {"items": items}
 
 
 @app.delete("/api/smart/jobs/{job_id}")

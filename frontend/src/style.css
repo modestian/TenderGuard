@@ -75,6 +75,7 @@ button{color:inherit}
 .history-meta em.warn{background:var(--amber-soft);color:#905505}
 .history-meta .trial{color:var(--blue);font-size:11px}
 .history-meta time{color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.history-meta time.running{color:var(--blue);max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .history-actions{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:2px;margin-top:1px}
 .history-redetect,.history-del{flex:0 0 auto;border:0;background:none;color:var(--text-3);font-size:12px;cursor:pointer;padding:2px 3px}
 .history-redetect:hover:enabled{color:var(--blue);text-decoration:underline}

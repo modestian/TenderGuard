@@ -17,7 +17,7 @@ const api=axios.create({baseURL:"/api"});
 const smartTender=ref<File|null>(null),smartBids=ref<File[]>([]);
 const smartBid=computed(()=>smartBids.value[0]||null);
 const multiResult=computed(()=>smartResult.value?.bid_files?.length>1);
-const smartBusy=ref(false),smartError=ref(""),smartJobId=ref(""),smartResult=ref<any>(null);
+const smartBusy=ref(false),smartError=ref(""),smartJobId=ref(""),detectJobId=ref(""),reportBusy=ref(false),smartResult=ref<any>(null);
 const smartProgress=reactive({percent:0,message:"",elapsed:0,indeterminate:true});
 let progressTimer:ReturnType<typeof setInterval>|undefined,progressTicker:ReturnType<typeof setInterval>|undefined;
 let progressRun=0,progressPolling=false,progressStartedAt=0;
@@ -28,7 +28,11 @@ const recentJobs=ref<any[]>([]),recentLoading=ref(false);
 const historyOpen=ref(true),selectedJobIds=ref<string[]>([]),historyBusy=ref(false);
 const redetectOpen=ref(false),redetectJob=ref<any>(null),redetectTrial=ref(false);
 const risksVisited=ref(false);
-const allRecentSelected=computed(()=>recentJobs.value.length>0&&selectedJobIds.value.length===recentJobs.value.length);
+function isRunningJob(job:any){return job?.status==="running";}
+const selectableRecentJobs=computed(()=>recentJobs.value.filter((job:any)=>!isRunningJob(job)));
+const completedRecentCount=computed(()=>selectableRecentJobs.value.length);
+const runningRecentCount=computed(()=>recentJobs.value.length-completedRecentCount.value);
+const allRecentSelected=computed(()=>selectableRecentJobs.value.length>0&&selectableRecentJobs.value.every((job:any)=>selectedJobIds.value.includes(job.job_id)));
 const smartDrag=ref<"tender"|"bid"|"">("");
 const alignedSections=computed(()=>((smartResult.value?.sections||[]) as any[]).filter(s=>s.status!=="extra"));
 const activeAlignedId=ref("");
@@ -276,6 +280,7 @@ function goView(view:View){
  applyView(view);
 }
 const statusMeta:Record<string,{label:string;type:any;hint:string}>={
+ running:{label:"检测中",type:"primary",hint:"任务正在检测中，可继续查看其他历史记录。"},
  critical:{label:"严重风险",type:"danger",hint:"发现可能导致废标的固定内容改动，请立即逐项核对。"},
  review_required:{label:"需人工复核",type:"warning",hint:"固定文字基本一致，但存在格式、结构或增补内容差异，请人工确认。"},
  no_configured_rule_violation:{label:"未发现规则异常",type:"success",hint:"未发现模板固定内容被修改。"}
@@ -327,18 +332,37 @@ async function loadRecentJobs(){
  recentLoading.value=true;
  try{
   const {data}=await api.get("/smart/recent-jobs",{params:{limit:10},timeout:5000});
-  recentJobs.value=Array.isArray(data?.items)?data.items:[];
-  const valid=new Set(recentJobs.value.map((job:any)=>job.job_id));
+  const items=Array.isArray(data?.items)?data.items:[];
+  if(detectJobId.value&&!items.some((job:any)=>job.job_id===detectJobId.value)){
+   const local=recentJobs.value.find((job:any)=>job.job_id===detectJobId.value);
+   if(local)items.unshift({...local,status:"running"});
+  }
+  recentJobs.value=items;
+  const valid=new Set(selectableRecentJobs.value.map((job:any)=>job.job_id));
   selectedJobIds.value=selectedJobIds.value.filter((id:string)=>valid.has(id));
  }catch{/* 保留上一次列表 */}
  finally{recentLoading.value=false;}
+}
+function addRunningJob(jobId:string,tenderFile:string,bidFiles:string[],trial:boolean,message:string){
+ if(!jobId)return;
+ recentJobs.value=[{
+  job_id:jobId,tender_file:tenderFile||"",bid_file:bidFiles.join("、"),bid_files:bidFiles,
+  status:"running",summary:{},started_at:Date.now()/1000,finished_at:0,progress:1,
+  message:message||"正在检测…",has_trial:!!trial,kind:/[.](xlsx)$/i.test(tenderFile||"")?"excel":"docx"
+ },...recentJobs.value.filter((job:any)=>job.job_id!==jobId)];
+}
+function updateRunningJob(jobId:string,pct:number,message?:string){
+ const job=recentJobs.value.find((item:any)=>item.job_id===jobId&&item.status==="running");
+ if(!job)return;
+ if(pct>0)job.progress=pct;
+ if(message)job.message=message;
 }
 function toggleJobSelect(id:string,checked:boolean){
  if(checked){if(!selectedJobIds.value.includes(id))selectedJobIds.value.push(id);}
  else selectedJobIds.value=selectedJobIds.value.filter((x:string)=>x!==id);
 }
 function toggleAllRecent(){
- selectedJobIds.value=allRecentSelected.value?[]:recentJobs.value.map((job:any)=>job.job_id);
+ selectedJobIds.value=allRecentSelected.value?[]:selectableRecentJobs.value.map((job:any)=>job.job_id);
 }
 async function deleteRecentJobs(ids:string[]){
  if(!ids.length||smartBusy.value||historyBusy.value)return;
@@ -366,23 +390,41 @@ async function deleteRecentJobs(ids:string[]){
 function deleteRecentJob(job:any){return deleteRecentJobs([job.job_id]);}
 function deleteSelectedJobs(){return deleteRecentJobs([...selectedJobIds.value]);}
 async function openRecent(job:any){
- if(smartBusy.value||!job?.job_id)return;
+ if(reportBusy.value||!job?.job_id)return;
  if(window.matchMedia("(max-width:960px)").matches)historyOpen.value=false;
- const run=++restoreRun;
- smartBusy.value=true;smartNotice.value="";smartError.value="";resetProgress("正在加载最近检测结果…");
+ if(isRunningJob(job)){
+  if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
+  if(smartBusy.value){
+   if(job.job_id===detectJobId.value){
+    smartJobId.value=job.job_id;setJobParam(job.job_id);
+    smartResult.value=null;trialResult.value=null;structureError.value="";
+   }
+  }else{
+   setJobParam(job.job_id);
+   void restoreJobFromUrl();
+  }
+  return;
+ }
+ if(!smartBusy.value)restoreRun++;
+ const run=++reportRun;
+ reportBusy.value=true;
+ smartNotice.value="";
+ if(!smartBusy.value)smartError.value="";
  try{
   const {data}=await api.get(`/smart/report/${job.job_id}`,{timeout:30000});
-  if(run!==restoreRun)return;
+  if(run!==reportRun)return;
   setJobParam(job.job_id);
-  await applyJobResult(job.job_id,data);
+  await applyJobResult(job.job_id,data,{keepProgress:smartBusy.value});
  }catch(e:any){
-  if(run!==restoreRun)return;
+  if(run!==reportRun)return;
   const detail=e?.response?.data?.detail;
-  clearReport();
-  if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
+  if(!smartBusy.value){
+   clearReport();
+   if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
+  }
   smartError.value=typeof detail==="string"?detail:e.message||"加载最近检测结果失败";
  }finally{
-  if(run===restoreRun)smartBusy.value=false;
+  reportBusy.value=false;
  }
 }
 function openRedetect(job:any){
@@ -405,7 +447,7 @@ async function startRedetect(){
  const trial=!!redetectTrial.value&&!!officeStatus.value?.available;
  redetectOpen.value=false;
  const run=++detectRun;
- restoreRun++;
+ restoreRun++;reportRun++;
  smartBusy.value=true;smartNotice.value="";smartError.value="";clearReport();resetProgress("正在创建重新检测任务…");
  trialEnabled.value=trial;
  if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
@@ -417,7 +459,8 @@ async function startRedetect(){
    api.post(`/smart/jobs/${jobId}/cancel`,null,{timeout:5000}).catch(()=>{});
    return;
   }
-  smartJobId.value=jobId;setJobParam(jobId);startProgressPolling(jobId);
+  smartJobId.value=jobId;detectJobId.value=jobId;setJobParam(jobId);startProgressPolling(jobId);
+  addRunningJob(jobId,job.tender_file||"",Array.isArray(job.bid_files)&&job.bid_files.length?job.bid_files:String(job.bid_file||"").split("、").filter(Boolean),trial,"正在准备重新检测…");
   while(run===detectRun&&smartBusy.value){
    await new Promise(resolve=>setTimeout(resolve,1000));
    if(run!==detectRun||!smartBusy.value)return;
@@ -426,11 +469,19 @@ async function startRedetect(){
     stopProgressPolling();
     const {data:rep}=await api.get(`/smart/report/${jobId}`,{timeout:30000});
     if(run!==detectRun)return;
+    if(smartJobId.value&&smartJobId.value!==jobId){
+     smartNotice.value="重新检测完成，结果已保存到检测历史。";
+     return;
+    }
     await applyJobResult(jobId,rep);
     return;
    }
    if(state.status==="failed"){
     stopProgressPolling();
+    if(smartJobId.value&&smartJobId.value!==jobId){
+     smartNotice.value="重新检测失败："+(state.error||"未知错误");
+     return;
+    }
     clearReport();
     smartError.value=state.error||"重新检测失败";
     return;
@@ -439,10 +490,14 @@ async function startRedetect(){
  }catch(e:any){
   if(run!==detectRun)return;
   const detail=e?.response?.data?.detail;
+  if(smartJobId.value&&smartJobId.value!==detectJobId.value){
+   smartNotice.value="重新检测失败："+(typeof detail==="string"?detail:e.message||"请稍后重试");
+   return;
+  }
   clearReport();
   smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"重新检测失败");
  }finally{
-  if(run===detectRun){stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;void loadRecentJobs();}
+  if(run===detectRun){stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;detectJobId.value="";void loadRecentJobs();}
  }
 }
 function stopProgressPolling(){
@@ -465,6 +520,7 @@ async function pollProgress(jobId:string,run:number){
   if(data.message)smartProgress.message=data.message;
   smartProgress.indeterminate=!smartProgress.percent;
   if(typeof data.elapsed_seconds==="number")smartProgress.elapsed=Math.max(smartProgress.elapsed,Math.round(data.elapsed_seconds));
+  updateRunningJob(jobId,pct,typeof data.message==="string"?data.message:undefined);
  }catch(e:any){
   if(e?.response?.status!==404&&run===progressRun&&!smartProgress.message)smartProgress.message="正在处理，请稍候…";
  }finally{
@@ -507,6 +563,7 @@ function removeVolume(index:number){
 async function startSmartDetect(){
  if(!smartReady.value||smartBusy.value)return;
  const run=++detectRun;
+ restoreRun++;reportRun++;
  smartBusy.value=true;smartNotice.value="";clearReport();resetProgress("正在创建检测任务…");
  try{
   let jobId="";
@@ -526,8 +583,10 @@ async function startSmartDetect(){
   if(jobId){
    fd.append("job_id",jobId);
    smartJobId.value=jobId;
+   detectJobId.value=jobId;
    setJobParam(jobId);
    smartProgress.message="正在上传文件…";
+   addRunningJob(jobId,smartTender.value?.name||"",smartBids.value.map(file=>file.name),trialEnabled.value,"正在上传文件…");
    startProgressPolling(jobId);
   }else{
    smartProgress.message=trialEnabled.value?"正在检测原件、调用 LibreOffice 渲染页面，请稍候…":smartLoadingText.value;
@@ -536,6 +595,10 @@ async function startSmartDetect(){
   const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?0:600000});
   if(run!==detectRun)return;
   stopProgressPolling();
+  if(smartJobId.value&&smartJobId.value!==data.job_id){
+   smartNotice.value=data.result?.error?"检测未完成："+data.result.error:"检测完成，结果已保存到检测历史。";
+   return;
+  }
   smartProgress.percent=100;smartProgress.message="检测完成";
   structureError.value=data.result.error||"";
   smartResult.value=structureError.value?null:data.result;
@@ -551,25 +614,33 @@ async function startSmartDetect(){
  }catch(e:any){
   if(run!==detectRun)return;
   const detail=e?.response?.data?.detail;
-  smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"智能检测失败");
+  const message=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"智能检测失败");
+  if(smartJobId.value&&detectJobId.value&&smartJobId.value!==detectJobId.value){
+   smartNotice.value="检测失败："+message;
+   return;
+  }
+  smartError.value=message;
  }finally{
-  if(run===detectRun){stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;void loadRecentJobs();}
+  if(run===detectRun){stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;detectJobId.value="";void loadRecentJobs();}
  }
 }
 async function stopSmartDetect(){
  if(!smartBusy.value)return;
  detectRun++;
  restoreRun++;
- const jobId=smartJobId.value||new URL(window.location.href).searchParams.get("job")||"";
+ const jobId=detectJobId.value||smartJobId.value||new URL(window.location.href).searchParams.get("job")||"";
+ const viewingOther=!!smartJobId.value&&smartJobId.value!==jobId;
  stopProgressPolling();
  smartBusy.value=false;
+ detectJobId.value="";
  smartProgress.indeterminate=false;
  resetProgress();
- clearReport();
+ if(!viewingOther)clearReport();
  if(jobId&&/^[a-f0-9]{12}$/.test(jobId)){
   try{await api.post(`/smart/jobs/${jobId}/cancel`,null,{timeout:5000});}catch{/* 任务可能已结束或已清理 */}
  }
  smartNotice.value="已停止检测，可重新选择文件后开始检测。";
+ void loadRecentJobs();
 }
 async function initializeReport(){
  stackSheets.value=false;
@@ -593,7 +664,7 @@ async function fetchTrialReport(jobId:string){
   return data?.kind==="visual"?data:null;
  }catch{return null;}
 }
-async function applyJobResult(jobId:string,result:any){
+async function applyJobResult(jobId:string,result:any,opts:{keepProgress?:boolean}={}){
  const nextTrial=result?.trial?await fetchTrialReport(jobId):null;
  if(scrollJobId!==jobId)resetViewScroll(jobId);
  risksVisited.value=false;
@@ -601,7 +672,7 @@ async function applyJobResult(jobId:string,result:any){
  smartResult.value=structureError.value?null:result;
  smartJobId.value=jobId;
  trialResult.value=nextTrial;
- smartProgress.percent=100;smartProgress.message="检测完成";smartProgress.indeterminate=false;
+ if(!opts.keepProgress){smartProgress.percent=100;smartProgress.message="检测完成";smartProgress.indeterminate=false;}
  if(structureError.value){
   smartError.value="结构检测未完成："+structureError.value+(trialResult.value?"。可手动打开「页面对照」。":"");
  }
@@ -615,7 +686,7 @@ async function applyJobResult(jobId:string,result:any){
  }
  syncHistoryState();
 }
-let restoreRun=0;
+let restoreRun=0,reportRun=0;
 async function restoreJobFromUrl(){
  const jobId=new URL(window.location.href).searchParams.get("job")||"";
  if(!/^[a-f0-9]{12}$/.test(jobId))return;
@@ -632,11 +703,14 @@ async function restoreJobFromUrl(){
  try{state=(await api.get(`/smart/jobs/${jobId}`,{timeout:5000})).data;}catch{return;}
  if(run!==restoreRun)return;
  if(state?.status==="running"||state?.status==="queued"){
+  if(smartJobId.value!==jobId)clearReport();
+  smartJobId.value=jobId;detectJobId.value=jobId;setJobParam(jobId);
   smartBusy.value=true;
   startProgressPolling(jobId);
   smartProgress.percent=Math.max(0,Math.min(99,Number(state.progress)||0));
   if(state.message)smartProgress.message=state.message;
   smartProgress.indeterminate=!smartProgress.percent;
+  updateRunningJob(jobId,smartProgress.percent,typeof state.message==="string"?state.message:undefined);
   try{
    while(run===restoreRun&&smartBusy.value){
     await new Promise(resolve=>setTimeout(resolve,1000));
@@ -644,6 +718,10 @@ async function restoreJobFromUrl(){
     const {data}=await api.get(`/smart/jobs/${jobId}`,{timeout:5000});
     if(data.status==="completed"){
      stopProgressPolling();
+     if(smartJobId.value&&smartJobId.value!==jobId){
+      smartNotice.value="检测完成，结果已保存到检测历史。";
+      return;
+     }
      const rep=await api.get(`/smart/report/${jobId}`,{timeout:30000});
      smartBusy.value=false;
      await applyJobResult(jobId,rep.data);
@@ -651,18 +729,25 @@ async function restoreJobFromUrl(){
     }
     if(data.status==="failed"){
      stopProgressPolling();
+     if(smartJobId.value&&smartJobId.value!==jobId){
+      smartNotice.value="检测失败："+(data.error||"未知错误");
+      return;
+     }
      smartBusy.value=false;
+     clearReport();
      smartError.value=data.error||"智能检测失败";
-     setJobParam("");
      return;
     }
    }
   }catch(e:any){
-   smartError.value=e?.message||"恢复任务状态失败";
+   if(smartJobId.value&&smartJobId.value!==jobId)smartNotice.value="恢复任务状态失败："+(e?.message||"请稍后重试");
+   else smartError.value=e?.message||"恢复任务状态失败";
   }finally{
    if(run===restoreRun){
     stopProgressPolling();
     smartBusy.value=false;
+    if(detectJobId.value===jobId)detectJobId.value="";
+    void loadRecentJobs();
    }
   }
   return;
@@ -878,19 +963,19 @@ function assetUrl(url:string){return url;}
  <div class="shell-body">
   <aside id="history-sidebar" class="history-side" :class="{collapsed:!historyOpen}" aria-label="检测历史">
    <div class="history-head">
-    <div><h2>检测历史</h2><small>保留最近 {{recentJobs.length}} / 10 条 · 超出后自动清理最早记录</small></div>
+    <div><h2>检测历史</h2><small>已完成 {{completedRecentCount}} / 10 条<template v-if="runningRecentCount"> · 检测中 {{runningRecentCount}} 条</template> · 运行中暂不清理最早记录</small></div>
     <button type="button" class="history-refresh" :disabled="recentLoading" title="刷新历史记录" @click="loadRecentJobs">刷新</button>
    </div>
    <div class="history-tools">
-    <label class="history-check"><input type="checkbox" :checked="allRecentSelected" :disabled="!recentJobs.length||historyBusy" @change="toggleAllRecent"> 全选</label>
+    <label class="history-check"><input type="checkbox" :checked="allRecentSelected" :disabled="!selectableRecentJobs.length||historyBusy" @change="toggleAllRecent"> 全选</label>
     <button type="button" class="history-delete-selected" :disabled="!selectedJobIds.length||smartBusy||historyBusy" @click="deleteSelectedJobs">删除所选{{selectedJobIds.length?`（${selectedJobIds.length}）`:""}}</button>
    </div>
    <div class="history-list">
     <p v-if="recentLoading&&!recentJobs.length" class="history-empty">正在加载…</p>
     <p v-else-if="!recentJobs.length" class="history-empty">暂无检测历史</p>
     <div v-for="job in recentJobs" :key="job.job_id" class="history-item" :class="{active:job.job_id===smartJobId}">
-     <input type="checkbox" class="history-select" :aria-label="'选择'+job.job_id" :checked="selectedJobIds.includes(job.job_id)" :disabled="historyBusy" @change="toggleJobSelect(job.job_id,($event.target as HTMLInputElement).checked)">
-     <button type="button" class="history-open" :disabled="smartBusy" @click="openRecent(job)">
+     <input type="checkbox" class="history-select" :aria-label="'选择'+job.job_id" :checked="selectedJobIds.includes(job.job_id)" :disabled="historyBusy||isRunningJob(job)" @change="toggleJobSelect(job.job_id,($event.target as HTMLInputElement).checked)">
+     <button type="button" class="history-open" :disabled="reportBusy" @click="openRecent(job)">
       <b :title="job.tender_file">{{job.tender_file}}</b>
       <span :title="job.bid_file">↔ {{job.bid_file}}</span>
       <span class="history-meta">
@@ -898,12 +983,13 @@ function assetUrl(url:string){return url;}
        <em v-if="job.summary?.critical" class="crit">严重 {{job.summary.critical}}</em>
        <em v-if="job.summary?.manual_review" class="warn">复核 {{job.summary.manual_review}}</em>
        <small v-if="job.has_trial" class="trial">含页面对照</small>
-       <time>{{formatTime(job.finished_at)}}</time>
+       <time v-if="job.status==='running'" class="running" :title="`${job.message||'正在检测…'}${Number(job.progress)>0?' · '+job.progress+'%':''}`">{{job.message||"正在检测…"}}<template v-if="Number(job.progress)>0"> · {{job.progress}}%</template></time>
+       <time v-else>{{formatTime(job.finished_at)}}</time>
       </span>
      </button>
      <div class="history-actions">
-      <button type="button" class="history-redetect" :disabled="smartBusy||historyBusy" title="复用该任务的原文件重新检测" @click="openRedetect(job)">重检</button>
-      <button type="button" class="history-del" :disabled="smartBusy||historyBusy" title="删除这条记录" @click="deleteRecentJob(job)">删除</button>
+      <button type="button" class="history-redetect" :disabled="smartBusy||historyBusy||isRunningJob(job)" title="复用该任务的原文件重新检测" @click="openRedetect(job)">重检</button>
+      <button type="button" class="history-del" :disabled="smartBusy||historyBusy||isRunningJob(job)" title="删除这条记录" @click="deleteRecentJob(job)">删除</button>
      </div>
     </div>
    </div>
