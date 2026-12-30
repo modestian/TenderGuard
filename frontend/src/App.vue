@@ -421,10 +421,16 @@ const filterCounts=computed(()=>{
 });
 const filters=[{key:"all",label:"全部"},{key:"critical",label:"严重风险"},{key:"review",label:"人工复核"},{key:"filled",label:"已填写"},{key:"unchanged",label:"未改动"},{key:"extra",label:"模板外新增"},{key:"missing",label:"章节缺失"}];
 function toggleSection(id:string){expanded[id]=!expanded[id];}
-function gotoSection(id:string){
+function gotoSection(id:string,rowIndex?:number){
  expanded[id]=true;sectionFilter.value="all";
  activeView.value="risks";
- nextTick(()=>document.getElementById("smart-"+id)?.scrollIntoView({behavior:"smooth",block:"start"}));
+ nextTick(()=>{
+  const section=document.getElementById("smart-"+id);
+  const row=Number.isInteger(rowIndex)?section?.querySelector<HTMLElement>('[data-report-row="'+rowIndex+'"]'):null;
+  document.querySelector(".risk-target")?.classList.remove("risk-target");
+  row?.classList.add("risk-target");
+  (row||section)?.scrollIntoView({behavior:"smooth",block:row?"center":"start"});
+ });
 }
 function openSmartHtml(){if(smartJobId.value)window.open(`/api/smart/report/${smartJobId.value}/html`,"_blank");}
 let jumpLockUntil=0,scrollRaf=0;
@@ -498,6 +504,12 @@ onUnmounted(()=>{
  stopProgressPolling();
 });
 function rowClass(r:any){return `row-${r.status||r.type}`;}
+function wordRowNumber(r:any,side:"t"|"b"){
+ const first=r[side+"_cells"]?.[0];
+ if(!first)return undefined;
+ // 旧报告没有分侧行号，但保留了单元格原始坐标。
+ return r[side+"_row"]??/^R(\d+)C/.exec(first.coord)?.[1]??r.row;
+}
 function sheetGridStyle(r:any){
  const weights:number[]=Array.isArray(r.col_weights)&&r.col_weights.length?r.col_weights:Array.from({length:Number(r.cols)||1},()=>1);
  return {gridTemplateColumns:weights.map((w:number)=>`${w}fr`).join(" ")};
@@ -701,14 +713,14 @@ function assetUrl(url:string){return url;}
         </div>
        </div>
        <div v-else-if="r.type==='table_row'" class="aligned-row sheet-row" :class="rowClass(r)">
-        <div class="aligned-cell t" :data-row="r.row">
+        <div class="aligned-cell t word-cell" :data-row="wordRowNumber(r,'t')">
          <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
           <div v-for="(c,ci) in r.t_cells" :key="'wt-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
          </div>
          <span v-else class="empty">（模板无此行）</span>
          <small v-if="r.note">{{r.note}}</small>
         </div>
-        <div class="aligned-cell b" :data-row="r.row">
+        <div class="aligned-cell b word-cell" :data-row="wordRowNumber(r,'b')">
          <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
           <div v-for="(c,ci) in r.b_cells" :key="'wb-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
          </div>
@@ -776,7 +788,7 @@ function assetUrl(url:string){return url;}
     <aside class="risk-side">
      <h3>风险清单 <span>{{smartResult.findings.length}}</span></h3>
      <div v-if="!smartResult.findings.length" class="clean">未发现需要提示的差异。</div>
-     <div role="button" tabindex="0" @keydown.enter="gotoSection(f.section_id)" @keydown.space.prevent="gotoSection(f.section_id)" v-for="(f,j) in smartResult.findings" :key="j" class="risk-item" :class="f.severity" @click="gotoSection(f.section_id)">
+     <div role="button" tabindex="0" @keydown.enter="gotoSection(f.section_id,f.row_index)" @keydown.space.prevent="gotoSection(f.section_id,f.row_index)" v-for="(f,j) in smartResult.findings" :key="j" class="risk-item" :class="f.severity" @click="gotoSection(f.section_id,f.row_index)">
       <div class="risk-top"><el-tag size="small" :type="sevType[f.severity]">{{sevLabel[f.severity]||cnStatus(f.severity)}}</el-tag><b>{{f.section_title}}</b></div>
       <button v-if="hasPreview" type="button" class="open-page" @click.stop="previewRisk(f.section_id,f.finding_index)" @keydown.stop>查看原页</button>
       <p>{{f.message}}</p><small v-if="multiResult&&f.source_file" class="source-file">{{f.source_file}}</small>
@@ -808,7 +820,7 @@ function assetUrl(url:string){return url;}
        </div>
        <div v-if="sec.rows.length" class="diff-table">
         <div class="diff-head"><span>{{isExcel?"招标模板工作表（原文）":"招标模板原文 / 规定格式"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件"}}</span></div>
-        <template v-for="(r,ri) in sec.rows" :key="ri">
+        <div v-for="(r,ri) in sec.rows" :key="ri" :data-report-row="ri">
          <div v-if="r.type==='pair'" class="diff-row" :class="rowClass(r)">
           <div class="cell t">{{r.t}}<div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
           <div class="cell b">{{r.b}}<div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
@@ -847,14 +859,14 @@ function assetUrl(url:string){return url;}
           </div>
          </div>
          <div v-else-if="r.type==='table_row'" class="diff-row sheet-row" :class="[rowClass(r),{'wide-sheet':r.cols>=8}]">
-          <div class="cell t" :data-row="r.row">
+          <div class="cell t word-cell" :data-row="wordRowNumber(r,'t')">
            <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
             <div v-for="(c,ci) in r.t_cells" :key="'rwt-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
            </div>
            <span v-else class="empty">（模板无此行）</span>
            <small v-if="r.note">{{r.note}}</small>
           </div>
-          <div class="cell b" :data-row="r.row">
+          <div class="cell b word-cell" :data-row="wordRowNumber(r,'b')">
            <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
             <div v-for="(c,ci) in r.b_cells" :key="'rwb-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
            </div>
@@ -871,7 +883,7 @@ function assetUrl(url:string){return url;}
            <span v-else class="empty">（我方无）</span>
           </div>
          </div>
-        </template>
+        </div>
        </div>
        <div v-else class="clean">该{{isExcel?"工作表":"章节"}}未提取到可比对内容。</div>
       </div>

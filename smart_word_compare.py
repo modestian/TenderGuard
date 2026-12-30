@@ -16,7 +16,7 @@ CHAPTER_RE = re.compile(r'^第([一二三四五六七八九十百]+)章')
 FORMAT_CHAPTER_RE = re.compile(r'^第[一二三四五六七八九十百]+章.*(投标|响应|应答)?文件格式')
 BRACKET_RE = re.compile(r'【[^】]{0,160}】')
 TITLE_PAREN_SUFFIX_RE = re.compile(r'[（(][^（）()]{0,60}[）)]$')
-BLANK_RE = re.compile(r'[\s\u3000_＿]+|…{2,}|\.{3,}')
+BLANK_RE = re.compile(r'[_＿]+|…{2,}|\.{3,}')
 
 
 def cn_to_int(text):
@@ -32,27 +32,18 @@ def cn_to_int(text):
     return 0
 
 
-def strip_tags(text):
-    if not text:
-        return ''
-    s = str(text).replace('\xa0', ' ')
-    if '">' in s:
-        s = s.split('">', 1)[1]
-    if '<' in s:
-        s = re.sub(r'<br\s*/?>', '\n', s, flags=re.I)
-        s = re.sub(r'<[^>]+>', '', s)
-        if re.search(r'<[A-Za-z]', s):
-            s = re.sub(r'<[A-Za-z][^<>]*', '', s)
-    return s
+def _plain_text(text):
+    # python-docx 返回纯文本。尖括号可能是比较符或字段原文，转义留给报告层。
+    return str(text or '').replace('\xa0', ' ')
 
 
 def clean_text(text):
-    s = strip_tags(text or '').replace('\u200b', '').replace('\ufeff', '')
+    s = _plain_text(text).replace('\u200b', '').replace('\ufeff', '')
     return re.sub(r'[ \t\r]+', ' ', s).strip()
 
 
 def normalize(text):
-    s = strip_tags(text or '')
+    s = _plain_text(text)
     s = s.replace('\u3000', '').replace('\xa0', '').replace('\ufeff', '').replace('\u200b', '')
     s = re.sub(r'\s+', '', s)
     return s
@@ -103,7 +94,7 @@ def segments_match(segs, bid_norm):
 
 
 PLACEHOLDER_TOKEN_RE = re.compile(r'【[^】]{0,160}】|[（(][^（）()]{0,60}[）)]')
-DISPLAY_SPLIT_RE = re.compile(r'([\s\u3000_＿]+|…{2,}|\.{3,})')
+DISPLAY_SPLIT_RE = re.compile(r'(\s+|[_＿]+|…{2,}|\.{3,})')
 INNER_SLOT_RE = re.compile(r'【[^】]*】|[_＿]+|…{2,}|\.{3,}|(?<![a-zA-Z])[XxＸ×]{2,}(?![a-zA-Z])')
 
 
@@ -119,10 +110,15 @@ def _placeholder_spans(text):
 
 
 def paragraph_tokens(text):
-    s = strip_tags(text or '').replace('\xa0', ' ')
+    s = _plain_text(text)
     tokens = []
     last = 0
-    for start, end in _placeholder_spans(s):
+    spans = list(_placeholder_spans(s))
+    # 年月日之间有明确分隔时才推断日期空位，普通排版空格不允许插入文字。
+    date = re.fullmatch(r'(?:[^：:。；]{1,18}[：:])?(\s*)年(\s+)月(\s+)日', s)
+    if date:
+        spans = [date.span(i) for i in (1, 2, 3)]
+    for start, end in spans:
         if start > last:
             tokens.append({'kind': 'fixed', 'text': s[last:start]})
         tokens.append({'kind': 'fill', 'text': s[start:end]})
@@ -147,7 +143,7 @@ def segments_from_tokens(tokens):
 
 
 def normalize_with_positions(text):
-    raw = strip_tags(text or '').replace('\xa0', ' ').replace('\u200b', '')
+    raw = _plain_text(text).replace('\u200b', '')
     chars = []
     ends = []
     for i, ch in enumerate(raw):
@@ -164,7 +160,9 @@ def _split_fixed_display(text, b_norm):
         if not piece:
             continue
         n = normalize(piece)
-        if not n:
+        if BLANK_RE.fullmatch(piece):
+            parts.append({'kind': 'fill', 'text': piece})
+        elif not n:
             parts.append({'kind': 'fixed', 'text': piece})
         elif n in b_norm:
             parts.append({'kind': 'fixed', 'text': piece})
@@ -275,17 +273,11 @@ def analyze_paragraph_match(t_text, b_text):
     t_parts = []
     for tok in tokens:
         if tok['kind'] == 'fill':
-            t_parts.append({'kind': 'fill', 'text': clean_text(tok['text'])})
-        else:
-            for piece in DISPLAY_SPLIT_RE.split(tok['text']):
-                if not piece:
-                    continue
-                n = normalize(piece)
-                if not n:
-                    if piece.strip():
-                        t_parts.append({'kind': 'fill', 'text': piece.strip()})
-                    continue
-                t_parts.append({'kind': 'fixed', 'text': piece})
+            t_parts.append(tok)
+            continue
+        for piece in DISPLAY_SPLIT_RE.split(tok['text']):
+            if piece:
+                t_parts.append({'kind': 'fill' if BLANK_RE.fullmatch(piece) else 'fixed', 'text': piece})
     if not segs:
         return {
             'status': 'same' if normalize(t_text) == normalize(b_text) else 'filled',
@@ -299,14 +291,14 @@ def analyze_paragraph_match(t_text, b_text):
                                      re.match(r'^\s*(?:[_＿]+|…{2,}|\.{3,})', tokens[0]['text']))
     for idx, (seg, orig_start, orig_end) in enumerate(matches):
         gap = b_raw[prev_end:orig_start]
-        gap_text = gap.strip()
-        if gap_text:
-            b_parts.append({'kind': 'fill' if idx or leading_slot else 'extra', 'text': gap_text})
+        if gap:
+            b_parts.append({'kind': 'fill' if idx or leading_slot else 'extra', 'text': gap})
         b_parts.append({'kind': 'fixed', 'text': b_raw[orig_start:orig_end]})
         prev_end = orig_end
-    tail = b_raw[prev_end:].strip()
+    tail = b_raw[prev_end:]
     t_clean = clean_text(t_text)
-    trailing_editable = bool(tokens) and (tokens[-1]['kind'] == 'fill' or t_clean.endswith(('：', ':')))
+    trailing_editable = (tokens[-1]['kind'] == 'fill' or t_clean.endswith(('：', ':'))
+                         or bool(re.search(r'(?:[_＿]+|…{2,}|\.{3,})$', t_clean)))
     has_extra = False
     if tail:
         if trailing_editable:
@@ -329,7 +321,7 @@ def build_changed_parts(t_text, b_text):
     t_parts = []
     for tok in paragraph_tokens(t_text):
         if tok['kind'] == 'fill':
-            t_parts.append({'kind': 'fill', 'text': clean_text(tok['text'])})
+            t_parts.append(tok)
         else:
             t_parts.extend(_split_fixed_display(tok['text'], b_norm))
     return t_parts, [{'kind': 'bad', 'text': clean_text(b_text)}]
@@ -526,6 +518,11 @@ def _image_url_for_rid(doc, rid, ctx):
     return url
 
 
+def _grid_offset(row, name):
+    prop = row._tr.find(f'{qn("w:trPr")}/{qn("w:" + name)}')
+    return int(prop.get(qn('w:val'), '0')) if prop is not None else 0
+
+
 def extract_blocks(doc, image_ctx=None):
     normal_style = doc.styles['Normal'] if 'Normal' in [s.name for s in doc.styles] else None
     styles = {}
@@ -560,10 +557,15 @@ def extract_blocks(doc, image_ctx=None):
             rows = []
             spans = []
             vertical = []
+            grid_width = len(t.columns)
             for r in t.rows:
                 vertical.append(tuple(tc.vMerge for tc in r._tr.tc_lst))
                 cells = list(r.cells)
-                rows.append([clean_text(c.text) for c in cells])
+                # 兼容未公开 grid_cols_before/after 属性的 python-docx 版本。
+                before, after = (_grid_offset(r, name) for name in ('gridBefore', 'gridAfter'))
+                if min(before, after) < 0 or before + after > grid_width:
+                    raise ValueError('Word 表格省略列数超出网格范围，无法可靠定位单元格。')
+                rows.append([''] * before + [clean_text(c.text) for c in cells] + [''] * after)
                 tcs = [c._tc for c in cells]
                 row_spans = [0] * len(tcs)
                 ci = 0
@@ -573,7 +575,8 @@ def extract_blocks(doc, image_ctx=None):
                         cj += 1
                     row_spans[ci] = cj - ci
                     ci = cj
-                spans.append(row_spans)
+                # -1 是 Word 省略的网格位置，区别于真实空格和合并延续格。
+                spans.append([-1] * before + row_spans + [-1] * after)
             rids = _element_image_rids(child)
             image_count = len(rids)
             image_urls = []
@@ -970,13 +973,11 @@ def extract_bid_sections(blocks, template_sections):
 
 def collect_content(blocks, sec, skip_guidance=True):
     items = []
-    in_guidance = False
     images = 0
     for i in range(sec['start'] + 1, sec['end']):
         b = blocks[i]
         images += int(b.get('images') or 0)
         if b['kind'] == 'table':
-            in_guidance = False
             if b.get('nr', 0) > 0:
                 items.append(b)
             continue
@@ -985,9 +986,7 @@ def collect_content(blocks, sec, skip_guidance=True):
             items.append(b)
             continue
         if skip_guidance and is_guidance(text):
-            in_guidance = True
-            continue
-        if in_guidance:
+            # 说明只作用于当前段，不能吞掉后续条款、签署栏或日期。
             continue
         if text.strip():
             items.append(b)
@@ -1091,7 +1090,13 @@ def table_score(tb, bb):
     t_head = t_unique[0][1] if t_unique else ''
     b_head = b_col0[0] if b_col0 else ''
     header = _table_label_sim(t_head, b_head) if t_head and b_head else 1.0
-    return 0.62 * coverage + 0.28 * precision + 0.10 * header
+    score = 0.62 * coverage + 0.28 * precision + 0.10 * header
+    # 大量固定行被删改后，整表覆盖率可能过低。多列相同表头仍可支持逐行核查。
+    labels = [_table_label_norm(c['text']) for c in t_rows[0]]
+    if (len({x for x in labels if x and not x.isdecimal()}) >= 2
+            and labels == [_table_label_norm(c['text']) for c in b_rows[0]]):
+        score = max(score, .60)
+    return score
 
 
 def _logical_table_cells(row, spans):
@@ -1103,20 +1108,24 @@ def _logical_table_cells(row, spans):
     out = []
     i = 0
     while i < len(row):
+        if spans[i] == -1:
+            i += 1
+            continue
         span = max(1, int(spans[i] or 1))
         out.append({'start': i, 'span': span, 'text': row[i]})
         i += span
     return out
 
 
+_CELL_PRIORITY = {'empty': 0, 'fixed': 1, 'fill': 2, 'review': 3, 'bad': 4}
+
+
+def _overlapping_cells(cells, start, span):
+    return [c for c in cells if c['start'] < start + span and c['start'] + c['span'] > start]
+
+
 def _table_overlap_text(cells, start, span):
-    pieces = []
-    end = start + span
-    for c in cells:
-        c_start, c_end = c['start'], c['start'] + c['span']
-        if c_start < end and c_end > start and clean_text(c['text']):
-            pieces.append(clean_text(c['text']))
-    return '\n'.join(pieces)
+    return '\n'.join(c['text'] for c in _overlapping_cells(cells, start, span) if clean_text(c['text']))
 
 
 def _table_cell_editable(text):
@@ -1124,20 +1133,20 @@ def _table_cell_editable(text):
     return any(_placeholder_spans(s)) or bool(BLANK_RE.search(s)) or s.endswith(('：', ':'))
 
 
-def _table_row_checkable(row, spans):
-    cells = _logical_table_cells(row, spans)
-    fixed = []
-    for c in cells:
-        text = clean_text(c['text'])
-        n = normalize(text)
-        if not n or n in ('示例', '……', '...'):
+def _has_serial_column(rows):
+    """只有序号列可省略未填写的预留行，表首的金额、数量等数字仍是固定值。"""
+    header = False
+    for row in rows:
+        if not row:
             continue
-        segs = fixed_segments(text)
-        if segs:
-            fixed.append((c, n, segs))
-    if len(fixed) == 1 and fixed[0][0]['start'] == 0 and re.fullmatch(r'\d+', fixed[0][1]):
-        return []
-    return fixed
+        key = normalize(row[0])
+        if key in ('序号', '序', '项次', '行号', '序列号'):
+            return True
+        if key.isdecimal():
+            return key == '1' and not header
+        if key:
+            header = True
+    return False
 
 
 def _matches_table_slots(template, value):
@@ -1147,7 +1156,7 @@ def _matches_table_slots(template, value):
         if token['kind'] == 'fill':
             parts.append('')
             continue
-        chunks = re.split(r'[_＿]+|…{2,}|\.{3,}', token['text'])
+        chunks = BLANK_RE.split(token['text'])
         parts[-1] += _cell_syn(chunks[0])
         parts.extend(_cell_syn(c) for c in chunks[1:])
     if template.endswith(('：', ':')):
@@ -1191,47 +1200,62 @@ def _classify_table_cell(t_text, b_text, row_no, col_no):
     }
 
 
-def _template_row_features(row, spans):
-    tlog = _logical_table_cells(row, spans)
+def _template_row_features(row, spans, numbered):
+    cells = _logical_table_cells(row, spans)
+    serial = ''
     fixed = []
-    for index, c in enumerate(tlog):
+    for index, c in enumerate(cells):
         text = clean_text(c['text'])
         n = _cell_syn(text)
-        if not n or n in ('示例', '……', '...'):
+        if numbered and len(cells) > 1 and c['start'] == 0 and n.isdecimal():
+            serial = n
             continue
-        segs = [_cell_syn(s) for s in fixed_segments(text)]
-        if segs:
-            fixed.append((c, _table_cell_editable(text), n, segs, index))
-    return len(tlog), fixed
+        if n and fixed_segments(text):
+            fixed.append((c, index, n, _table_cell_editable(text)))
+    return len(cells), serial, fixed, bool(spans and -1 in spans)
 
 
 def _bid_row_features(row, spans):
     cells = _logical_table_cells(row, spans)
-    return cells, [_cell_syn(c['text']) for c in cells]
+    return cells, [_cell_syn(c['text']) for c in cells], bool(spans and -1 in spans)
 
 
 def _table_row_similarity(template, bid):
-    count, fixed = template
-    blog, norms = bid
+    """序号按完整值匹配。空白和可填行只作弱证据。"""
+    count, serial, fixed, omitted = template
+    blog, norms, bid_omitted = bid
+    same_number = bool(serial and blog and blog[0]['start'] == 0 and serial == norms[0])
     if not fixed:
-        return 0.85
-    if len(fixed) == 1 and fixed[0][0]['start'] == 0 and re.fullmatch(r'\d+', fixed[0][2]):
-        return 1.0
+        if serial:
+            return .32 if same_number else 0
+        return .08 if count == len(blog) else 0
+
+    by_position = count == len(blog) and not (omitted or bid_omitted)
     scores = []
-    for c, editable, n, segs, index in fixed:
-        bn = norms[index] if count == len(blog) else _cell_syn(
-            _table_overlap_text(blog, c['start'], c['span']))
-        if not bn:
-            scores.append(0.0)
-            continue
-        if n == bn:
-            scores.append(1.0)
-        elif segments_match(segs, bn):
-            ratio = difflib.SequenceMatcher(None, n, bn).ratio()
-            scores.append(max(0.62, ratio) if editable else max(0.55, ratio * 0.95))
+    for cell, index, n, editable in fixed:
+        value = norms[index] if by_position else _cell_syn(
+            _table_overlap_text(blog, cell['start'], cell['span']))
+        if n == value:
+            scores.append(1.)
+        elif not value or n.isdecimal():
+            scores.append(0.)
+        elif editable and _matches_table_slots(cell['text'], value):
+            scores.append(.95)
         else:
-            scores.append(difflib.SequenceMatcher(None, n, bn).ratio() * 0.85)
-    return sum(scores) / len(scores)
+            ratio = difflib.SequenceMatcher(None, n, value).ratio()
+            scores.append(.8 * ratio if ratio >= .5 else 0.)
+    content = sum(scores) / len(scores)
+    if same_number:
+        return .36 + .64 * content
+    # 插行导致重新编号时，保留相同的业务内容比只保留序号更可靠。
+    if serial:
+        return .84 * content if content >= .5 else 0
+    if content < .3 and max(scores) < .95:
+        return 0
+    # 非序号表的首列常为行名。避免相同的单位、金额等覆盖完整行名的匹配。
+    if fixed[0][0]['start'] == 0 and scores[0] == 1.:
+        return .35 + .65 * content
+    return .75 * content
 
 
 def _align_table_rows(tb, bb):
@@ -1242,39 +1266,56 @@ def _align_table_rows(tb, bb):
         return [('b', j) for j in range(m)]
     if not m:
         return [('t', i) for i in range(n)]
-    templates = [_template_row_features(row, tspans[i] if i < len(tspans) else None)
+    numbered = _has_serial_column(trows)
+    templates = [_template_row_features(row, tspans[i] if i < len(tspans) else None, numbered)
                  for i, row in enumerate(trows)]
     bids = [_bid_row_features(row, bspans[i] if i < len(bspans) else None)
             for i, row in enumerate(brows)]
-    # 每对最多得 1 分。等长且对角线全满分时，唯一最优路径是逐行配对。
-    if n == m and all(_table_row_similarity(t, b) == 1.0 for t, b in zip(templates, bids)):
+    # 若每行已取得该类型允许的最高分，直接返回对角线，避免长表重复搜索。
+    def best_score(template):
+        _, serial, fixed, _ = template
+        if not fixed:
+            return .32 if serial else .08
+        return 1. if serial or fixed[0][0]['start'] == 0 else .75
+
+    if n == m and all(_table_row_similarity(t, b) == best_score(t) for t, b in zip(templates, bids)):
         return [('pair', i, i) for i in range(n)]
-    dp = [[0.0] * (m + 1) for _ in range(n + 1)]
-    bt = [[''] * (m + 1) for _ in range(n + 1)]
-    for i in range(1, n + 1):
-        bt[i][0] = 'up'
-    for j in range(1, m + 1):
-        bt[0][j] = 'left'
-    for i in range(1, n + 1):
-        for j in range(1, m + 1):
-            best, op = dp[i - 1][j], 'up'
-            if dp[i][j - 1] > best:
-                best, op = dp[i][j - 1], 'left'
-            sc = _table_row_similarity(templates[i - 1], bids[j - 1])
-            if sc >= 0.32 and dp[i - 1][j - 1] + sc > best + 1e-9:
-                best, op = dp[i - 1][j - 1] + sc, 'diag'
-            dp[i][j], bt[i][j] = best, op
+
+    def scorer(template):
+        return lambda bid: round(1000 * _table_row_similarity(template, bid))
+
+    # 表格允许连续增删多行，完整搜索所有候选，不截断序号相距较远的配对。
+    pairs = _align_interval(templates, bids, (0, 0), (n, m), scorer=scorer, ceiling=1000, radius=m)
+    # 两个已配对位置（含表边界）之间仅剩各一行时，按相同列结构核对改写。
+    # 只在全局配对完成后补位，不能以位置覆盖序号、行名等更强证据。
     ops = []
-    i, j = n, m
-    while i > 0 or j > 0:
-        op = bt[i][j]
-        if op == 'diag':
-            ops.append(('pair', i - 1, j - 1)); i -= 1; j -= 1
-        elif op == 'up':
-            ops.append(('t', i - 1)); i -= 1
+    gap = []
+
+    def flush_gap():
+        left = [i for i, j in gap if i is not None]
+        right = [j for i, j in gap if j is not None]
+        if len(left) == len(right) == 1:
+            i, j = left[0], right[0]
+            count, serial, fixed, _ = templates[i]
+            cells, norms, _ = bids[j]
+            # 序号和业务内容同时冲突，不能只因位置接近而合并真实增删。
+            conflict = serial and fixed and norms and norms[0] != serial
+            if count == len(cells) and not conflict and (n == m or fixed):
+                ops.append(('pair', i, j))
+                gap.clear()
+                return
+        ops.extend(('t', i) if i is not None else ('b', j) for i, j in gap)
+        gap.clear()
+
+    for i, j in pairs:
+        if i is None or j is None:
+            gap.append((i, j))
         else:
-            ops.append(('b', j - 1)); j -= 1
-    ops.reverse()
+            if gap:
+                flush_gap()
+            ops.append(('pair', i, j))
+    if gap:
+        flush_gap()
     return ops
 
 
@@ -1311,25 +1352,27 @@ def compare_table_rows(tb, bb, with_rows=False):
                   if not (_example_row(row) and row in trows)]
     actual = dict(bb, rows=[brows[i] for i in candidates],
                   spans=[bspans[i] if i < len(bspans) else None for i in candidates])
+    numbered = _has_serial_column(required['rows'])
     for op in _align_table_rows(required, actual):
         mode = op[0]
         if mode == 't':
             ti = indices[op[1]]
             trow = trows[ti]
             tspan = tspans[ti] if ti < len(tspans) else None
-            fixed = _table_row_checkable(trow, tspan)
+            _, _, fixed, _ = _template_row_features(trow, tspan, numbered)
             note = ''
             if fixed:
                 snippet = ' | '.join(x for x in trow if x)[:90]
                 findings.append({
                     'severity': 'critical', 'rule_id': 'TABLE_ROW_OR_HEADER_CHANGED',
-                    'location': f'table_row:{ti + 1}', 'row_index': len(detail_rows),
-                    'message': f'表格固定行缺失或被修改：{snippet}',
+                    'row': ti + 1, 'location': f'table_row:{ti + 1}', 'row_index': len(detail_rows),
+                    'message': f'模板表格第 {ti + 1} 行缺失或固定内容被修改：{snippet}',
                 })
                 note = '我方表格中缺少该行或固定内容不匹配'
             t_cells = _table_cell_objs(trow, tspan, row_index=ti + 1)
             detail_rows.append({
-                'type': 'table_row', 'row': ti + 1, 'cols': ncols, 'col_weights': weights,
+                'type': 'table_row', 'row': ti + 1, 't_row': ti + 1, 'b_row': None,
+                'cols': ncols, 'col_weights': weights,
                 'status': 'critical' if fixed else 'missing',
                 't_cells': t_cells, 'b_cells': [], 'note': note,
             })
@@ -1341,7 +1384,8 @@ def compare_table_rows(tb, bb, with_rows=False):
             b_kinds = {c['start']: ('review' if normalize(c['text']) else 'empty')
                        for c in _logical_table_cells(brow, bspan)}
             detail_rows.append({
-                'type': 'table_row', 'row': bi + 1, 'cols': ncols, 'col_weights': weights,
+                'type': 'table_row', 'row': bi + 1, 't_row': None, 'b_row': bi + 1,
+                'cols': ncols, 'col_weights': weights,
                 'status': 'added',
                 't_cells': [],
                 'b_cells': _table_cell_objs(brow, bspan, b_kinds, row_index=bi + 1),
@@ -1365,10 +1409,11 @@ def compare_table_rows(tb, bb, with_rows=False):
             findings.append(change)
             row_findings.append(change)
         # Word can repartition the underlying grid without moving visible cells.
+        by_position = (len(tlog) == len(blog) and -1 not in (tspan or []) and -1 not in (bspan or []))
         for index, c in enumerate(tlog):
             t_text = c['text']
-            peer = blog[index] if len(tlog) == len(blog) else None
-            b_text = peer['text'] if peer else _table_overlap_text(blog, c['start'], c['span'])
+            peers = [blog[index]] if by_position else _overlapping_cells(blog, c['start'], c['span'])
+            b_text = '\n'.join(p['text'] for p in peers if clean_text(p['text']))
             t_kind, b_kind, is_fill, finding = _classify_table_cell(
                 t_text, b_text, ti + 1, c['start'] + 1)
             if is_fill:
@@ -1376,28 +1421,24 @@ def compare_table_rows(tb, bb, with_rows=False):
             if finding:
                 item = dict(finding)
                 item['row'] = ti + 1
+                if ti != bi or len(peers) != 1 or peers[0]['start'] != c['start']:
+                    coords = '、'.join(f"R{bi + 1}C{p['start'] + 1}" for p in peers) or '无对应单元格'
+                    item['message'] = f"模板{item['message']}（投标表格：{coords}）"
                 findings.append(item)
                 row_findings.append(item)
             t_kinds[c['start']] = t_kind
-            b_kinds[peer['start'] if peer else c['start']] = b_kind
-        # Candidate cells that start inside a template cell or outside template columns.
+            for peer in peers:
+                col = peer['start']
+                if _CELL_PRIORITY[b_kind] > _CELL_PRIORITY.get(b_kinds.get(col), -1):
+                    b_kinds[col] = b_kind
         for c in blog:
-            if c['start'] in b_kinds:
-                continue
-            owner = None
-            for tc in tlog:
-                if tc['start'] <= c['start'] < tc['start'] + tc['span']:
-                    owner = t_kinds.get(tc['start'])
-                    break
-            if owner:
-                b_kinds[c['start']] = owner
-            else:
-                b_kinds[c['start']] = 'review' if normalize(c['text']) else 'empty'
+            b_kinds.setdefault(c['start'], 'review' if normalize(c['text']) else 'empty')
         for finding in row_findings:
             finding['row_index'] = len(detail_rows)
         row_status = 'critical' if any(f['severity'] == 'critical' for f in row_findings) else 'review' if row_findings else ('filled' if any(v == 'fill' for v in t_kinds.values()) else 'unchanged')
         detail_rows.append({
-            'type': 'table_row', 'row': ti + 1, 'cols': ncols, 'col_weights': weights,
+            'type': 'table_row', 'row': ti + 1, 't_row': ti + 1, 'b_row': bi + 1,
+            'cols': ncols, 'col_weights': weights,
             'status': row_status,
             't_cells': _table_cell_objs(trow, tspan, t_kinds, row_index=ti + 1),
             'b_cells': _table_cell_objs(brow, bspan, b_kinds, row_index=bi + 1),
@@ -1469,6 +1510,14 @@ def _paragraph_anchors(left, right):
     return anchors[::-1]
 
 
+_FIELD_LABEL = re.compile(r'^([^，。；：:]{1,32})[：:]')
+
+
+def _field_key(label):
+    # 忽略字段名的修饰词，仅用于找到对应段落，不能据此放行固定文字。
+    return re.sub(r'(?:名称|全称|姓名)$', '', _table_label_norm(label)) or label
+
+
 def _block_scorer(template):
     """候选分数仅用于对齐，不参与风险分级。"""
     if template['kind'] == 'table':
@@ -1485,7 +1534,8 @@ def _block_scorer(template):
     segments = fixed_segments(template['text'])
     total = sum(map(len, segments))
     slots = _form_slots(source)
-    label = re.match(r'^([^，。；：:]{1,18})[：:]', source)
+    label = _FIELD_LABEL.match(source)
+    key = _field_key(label[1]) if label else ''
     matcher = difflib.SequenceMatcher(None, '', source)
 
     def score_text(other):
@@ -1503,8 +1553,15 @@ def _block_scorer(template):
             if source.endswith(('：', ':')) and value.startswith(source):
                 return 8
             return 5 if source in value else 8
-        if label and value.startswith((label[1]+'：', label[1]+':')):
-            return 4
+        if label and (other_label := _FIELD_LABEL.match(value)):
+            if label[1] == other_label[1]:
+                return 6
+            if len(key) >= 2 and key == _field_key(other_label[1]):
+                return 5
+            # 长签署标签可能包含不同的角色组合。只用共同的完整前缀作弱证据。
+            if len(key) >= 4 and key[:4] == other_label[1][:4] and re.search(
+                    r'[（(][^（）()]{0,16}(?:签|章)[^（）()]{0,16}[）)]$', value):
+                return 3
         if len(segments) > 1 and total >= 8:
             covered = sum(len(seg) for seg in segments if seg in value)
             if covered >= max(8, .6 * total):
@@ -1518,7 +1575,8 @@ def _block_scorer(template):
     return score_text
 
 
-def _align_interval(left, right, start, stop):
+def _align_interval(left, right, start, stop, *, scorer=_block_scorer,
+                    ceiling=_EXACT_BLOCK_SCORE, radius=None):
     """加权顺序匹配。只保存每行的有效区间及回溯方向。"""
     a, b = start
     n, m = stop[0]-a, stop[1]-b
@@ -1526,11 +1584,12 @@ def _align_interval(left, right, start, stop):
         return [(a+i, None) for i in range(n)] + [(None, b+j) for j in range(m)]
 
     # 大区间沿两端连线保留搜索带。相邻行的搜索带重叠，长短不等时也可回溯。
-    radius = m if n*m <= _FULL_ALIGNMENT_CELLS else _ALIGNMENT_RADIUS
+    if radius is None:
+        radius = m if n*m <= _FULL_ALIGNMENT_CELLS else _ALIGNMENT_RADIUS
     previous = {}
     trace = []
     for i in range(1, n+1):
-        score = _block_scorer(left[a+i-1])
+        score = scorer(left[a+i-1])
         low = max(0, (i-1)*m//n - radius)
         high = min(m, i*m//n + radius)
         directions = bytearray(high-low+1)
@@ -1542,7 +1601,7 @@ def _align_interval(left, right, start, stop):
                 directions[j-low] = 1
             if j:
                 base = previous.get(j-1, 0 if i == 1 else -1)
-                if base >= 0 and base + _EXACT_BLOCK_SCORE > best:
+                if base >= 0 and base + ceiling > best:
                     weight = score(right[b+j-1])
                     if weight and base+weight > best:
                         best = base+weight
@@ -1641,6 +1700,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             })
             add_row(rows, 'pair', t=t_title, b=b_title, status='changed', note='章节标题修改')
 
+        findings[0]['row_index'] = 0
     format_changes = []
     added_paragraphs = 0
     added_tables = 0
@@ -1689,11 +1749,15 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             t_meaningful = len(_meaningful_rows(tb.get('rows', [])))
             b_meaningful = len(_meaningful_rows(bb.get('rows', [])))
             structure_changed = t_meaningful != b_meaningful or tb.get('nc') != bb.get('nc')
-            if structure_changed:
+            first_gap = next((i for i, r in enumerate(t_rows)
+                              if r['t_row'] is None or r['b_row'] is None), None)
+            if structure_changed or first_gap is not None:
+                reason = '行列数与模板不同' if structure_changed else '存在未配对行'
                 findings.append({
                     'severity': 'manual_review',
-                    'rule_id': 'TABLE_STRUCTURE_CHANGED', 'row_index': len(rows),
-                    'message': f'表格行列数与模板不同：模板有效 {t_meaningful}行×{tb.get("nc")}列 → 我方有效 {b_meaningful}行×{bb.get("nc")}列，请核对是否仅因填写/增补行。',
+                    'rule_id': 'TABLE_STRUCTURE_CHANGED',
+                    'row_index': len(rows) + (first_gap or 0) if t_rows else None,
+                    'message': f'表格{reason}：模板有效 {t_meaningful}行×{tb.get("nc")}列 → 我方有效 {b_meaningful}行×{bb.get("nc")}列，请核对是否仅因填写/增补行。',
                 })
             rows.extend(t_rows)
             continue
@@ -1774,6 +1838,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
         findings.append({
             'severity': 'manual_review',
             'rule_id': 'EXTRA_TABLE_ADDED',
+            'row_index': next(i for i, r in enumerate(rows) if r['type'] == 'table_added'),
             'message': f'该章节新增了模板中没有的表格 {added_tables} 张，请确认是否属于允许增补的材料。',
         })
     if added_paragraphs:
@@ -1784,6 +1849,7 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
         findings.append({
             'severity': severity,
             'rule_id': 'ADDED_CONTENT',
+            'row_index': next(i for i, r in enumerate(rows) if r['type'] == 'added'),
             'message': f'该章节在模板之外新增了 {added_paragraphs} 段内容，请确认属于填写/补充材料而非擅自增加。',
         })
     if format_changes:
@@ -1965,7 +2031,11 @@ def is_section_title_dup(block, sec):
 
 
 def _example_row(row):
-    return bool(row) and normalize(row[0]) in ('示例', '……', '...')
+    if not row:
+        return False
+    first = normalize(row[0])
+    return first == '示例' or (bool(re.fullmatch(r'…{2,}|\.{3,}', first))
+                             and not any(fixed_segments(c) for c in row[1:]))
 
 
 def _meaningful_rows(rows):
@@ -2229,7 +2299,7 @@ tr.filled td.b{background:#f2f8f0}tr.changed td.b{background:#fbf0ee}tr.changed 
 tr.missing td.t{background:#fbf0ee}tr.added td.b{background:#f2f8f0}
 table.tbl{border-collapse:collapse;width:100%;font-size:11px}
 table.tbl td,table.tbl th{border:1px solid #e5e0d6;padding:5px 7px;vertical-align:top}
-table.rowtbl{margin-top:2px}
+table.rowtbl{margin-top:2px;table-layout:fixed}
 .tcell.empty{color:#b4bbbd}
 .tcell.fill{background:#eef7ee;color:#2f6b3c}
 .tcell.bad{background:#fbe4e1;color:#a0322c;font-weight:600}
@@ -2309,12 +2379,20 @@ table.rowtbl{margin-top:2px}
                     if not cells:
                         return f"<span class='note'>{hint}</span>"
                     out_cells = []
+                    col = 1
                     for c in cells:
+                        if c['col'] > col:
+                            out_cells.append(f"<td colspan='{c['col'] - col}'></td>")
+                        col = c['col'] + c['span']
                         attrs = f"class='tcell {side} {e(str(c.get('kind', '')))}'"
                         if c.get('span', 1) > 1:
                             attrs += f" colspan='{c['span']}'"
                         out_cells.append(f"<td {attrs}>{e(str(c.get('value', '')))}</td>")
-                    return "<table class='tbl rowtbl'><tr>" + ''.join(out_cells) + "</tr></table>"
+                    if col <= r['cols']:
+                        out_cells.append(f"<td colspan='{r['cols'] - col + 1}'></td>")
+                    number = r.get(side + '_row', r.get('row'))
+                    label = f"<span class='note'>行 {e(str(number))}</span>"
+                    return label + "<table class='tbl rowtbl'><tr>" + ''.join(out_cells) + "</tr></table>"
                 left = row_cells(r.get('t_cells') or [], 't', '（模板无此行）')
                 right = row_cells(r.get('b_cells') or [], 'b', '（我方无此行）')
                 note = f"<div class='note'>{e(str(r.get('note')))}</div>" if r.get('note') else ''

@@ -151,7 +151,10 @@ class SmartExcelApiTests(unittest.TestCase):
         sys.modules.pop("app.main", None)
         cls.mod = importlib.import_module("app.main")
         from fastapi.testclient import TestClient
-        cls.client = TestClient(cls.mod.app)
+        from unittest.mock import patch
+        jobs = cls.enterClassContext(TemporaryDirectory())
+        cls.enterClassContext(patch.object(cls.mod, "JOBS", Path(jobs)))
+        cls.client = cls.enterClassContext(TestClient(cls.mod.app))
 
     def upload(self, endpoint, tender, bid, tender_name="template.xlsx", bid_name="bid.xlsx"):
         mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

@@ -24,6 +24,12 @@
 | `GET /api/smart/page/{job_id}/{document}/{number}.png` | 页面对照页面图。`document` 0 为模板、1 起为投标分册，页码从 1 开始 |
 | `GET /api/tools/libreoffice/status` | 检测本机 LibreOffice 是否可用及路径 |
 
+## Word 对照行与风险定位
+
+`sections[].rows[]` 中的 `table_row` 用 `t_row` 和 `b_row` 分别表示模板和投标表格的原始行号，从 1 开始。无对应行的一侧为 `null`。兼容字段 `row` 优先取模板行号，仅新增行取投标行号。两侧单元格的 `coord` 使用各自原表的行列坐标。
+
+风险的 `row_index` 是所属章节 `rows` 数组的下标，从 0 开始。表格固定单元格的 `location` 使用模板坐标。多处新增的汇总风险定位到首处新增，未提供下标的风险定位到章节。
+
 ## 可选的页面报告
 
 提交 `trial=true` 后，`result.trial` 包含渲染摘要或失败原因。渲染成功时，响应包含 `trial_result`，其 `kind` 为 `visual`。
