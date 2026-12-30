@@ -1300,7 +1300,6 @@ function assetUrl(url:string){return url;}
   <template v-if="smartResult&&(risksVisited||activeView==='risks')">
    <section class="view-page">
    <div class="risk-actions">
-    <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
     <el-button plain :disabled="smartBusy" @click="openRedetectCurrent">重新检测</el-button>
     <el-button plain @click="goView('compare')">返回{{isExcel?"工作表":"章节"}}对照</el-button>
     <el-button type="primary" plain @click="openSmartHtml">打开完整报告 ↗</el-button>
@@ -1320,9 +1319,7 @@ function assetUrl(url:string){return url;}
      <div v-if="!smartResult.findings.length" class="clean">未发现需要提示的差异。</div>
      <div role="button" tabindex="0" @keydown.enter="gotoSection(f.section_id,f.row_index)" @keydown.space.prevent="gotoSection(f.section_id,f.row_index)" v-for="(f,j) in smartResult.findings" :key="j" class="risk-item" :class="f.severity" @click="gotoSection(f.section_id,f.row_index)">
       <div class="risk-top"><el-tag size="small" :type="sevType[f.severity]">{{sevLabel[f.severity]||cnStatus(f.severity)}}</el-tag><b>{{f.section_title}}</b></div>
-      <button v-if="hasPreview" type="button" class="open-page" @click.stop="previewRisk(f.section_id,f.finding_index)" @keydown.stop>查看原页</button>
-      <p>{{f.message}}</p><small v-if="multiResult&&f.source_file" class="source-file">{{f.source_file}}</small>
-      <small>第 {{f.section_index}} {{isExcel?"张表":"节"}} · {{ruleText(f.rule_id)}}</small>
+      <p>{{f.message}}</p>
      </div>
     </aside>
     <div class="diff-main">
