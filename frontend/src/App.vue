@@ -251,17 +251,18 @@ async function openRecent(job:any){
  if(smartBusy.value||!job?.job_id)return;
  if(window.matchMedia("(max-width:960px)").matches)historyOpen.value=false;
  const run=++restoreRun;
- smartBusy.value=true;smartNotice.value="";clearReport();resetProgress("正在加载最近检测结果…");
+ smartBusy.value=true;smartNotice.value="";smartError.value="";resetProgress("正在加载最近检测结果…");
  try{
-  setJobParam(job.job_id);
   const {data}=await api.get(`/smart/report/${job.job_id}`,{timeout:30000});
   if(run!==restoreRun)return;
+  setJobParam(job.job_id);
   await applyJobResult(job.job_id,data);
  }catch(e:any){
   if(run!==restoreRun)return;
   const detail=e?.response?.data?.detail;
+  clearReport();
+  if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
   smartError.value=typeof detail==="string"?detail:e.message||"加载最近检测结果失败";
-  setJobParam("");
  }finally{
   if(run===restoreRun)smartBusy.value=false;
  }
@@ -409,11 +410,12 @@ async function fetchTrialReport(jobId:string){
  }catch{return null;}
 }
 async function applyJobResult(jobId:string,result:any){
+ const nextTrial=result?.trial?await fetchTrialReport(jobId):null;
  if(scrollJobId!==jobId)resetViewScroll(jobId);
  structureError.value=result?.error||"";
  smartResult.value=structureError.value?null:result;
  smartJobId.value=jobId;
- trialResult.value=result?.trial?await fetchTrialReport(jobId):null;
+ trialResult.value=nextTrial;
  smartProgress.percent=100;smartProgress.message="检测完成";smartProgress.indeterminate=false;
  if(structureError.value){
   smartError.value="结构检测未完成："+structureError.value+(trialResult.value?"。可手动打开「页面对照」。":"");
