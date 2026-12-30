@@ -19,6 +19,7 @@
 | 手动安装、macOS 和 Linux 启动、日常操作、部署与排障 | [操作手册](docs/操作手册.md) |
 | 哪些改动会触发风险，哪些内容需要人工确认 | [检测规则与限制](docs/检测规则.md) |
 | Word 章节内如何匹配段落 | [段落对齐设计](docs/word-section-alignment.md) |
+| 为什么正常填写会被标为固定文字改动 | [Word 填写误报分析与改进建议](docs/word-fill-analysis.md) |
 | 代码入口、测试与前端构建 | [开发与测试](docs/开发与测试.md) |
 | 上传文件、查询进度、获取报告 | [API 参考](docs/API.md) |
 | 以往测试与试点记录 | [历史归档](docs/history/) |
