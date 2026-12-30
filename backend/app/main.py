@@ -294,7 +294,7 @@ def compare_documents(job_id, sources, filenames, trial):
             for index, (source, name) in enumerate(zip(sources, filenames), 1):
                 check_cancelled(job_id)
                 report_progress(job_id, 28 + 40*(index-1)/total,
-                                f"正在调用 LibreOffice 渲染第 {index}/{total} 份文件：{name}（单份最长约 180 秒）", "render")
+                                f"正在调用 LibreOffice 渲染第 {index}/{total} 份文件：{name}（大文件可能较慢，请保持页面和后端运行）", "render")
                 try:
                     paths.append(render_pdf(source, target))
                 except LibreOfficeError as exc:

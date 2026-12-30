@@ -70,7 +70,7 @@ class LibreOfficeConvertTests(unittest.TestCase):
             self.assertIn("--headless", cmd)
             self.assertEqual(cmd[cmd.index("--convert-to") + 1], "pdf")
             self.assertTrue(any(arg.startswith("-env:UserInstallation=") for arg in cmd))
-            self.assertEqual(captured["kwargs"]["timeout"], 180)
+            self.assertEqual(captured["kwargs"]["timeout"], 1800)
 
     def test_convert_failure_reports_detail(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,6 +91,28 @@ class LibreOfficeConvertTests(unittest.TestCase):
                     with self.assertRaises(lo.LibreOfficeConversionError) as ctx:
                         lo.render_pdf(Path(tmp) / "source.docx", Path(tmp) / "out", timeout=5)
                 self.assertIn("超时", str(ctx.exception))
+                self.assertIn("LIBREOFFICE_TIMEOUT", str(ctx.exception))
+
+    def test_render_timeout_can_be_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.docx"
+            source.write_bytes(b"fake")
+            out_dir = root / "out"
+            captured = {}
+
+            def fake_run(cmd, **kwargs):
+                captured["timeout"] = kwargs["timeout"]
+                out = Path(cmd[cmd.index("--outdir") + 1])
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "source.pdf").write_bytes(b"pdf")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(os.environ, {"LIBREOFFICE_TIMEOUT": "3600"}):
+                with patch.object(lo, "find_libreoffice", return_value=Path("C:/fake/soffice.exe")):
+                    with patch.object(lo.subprocess, "run", side_effect=fake_run):
+                        lo.render_pdf(source, out_dir)
+            self.assertEqual(captured["timeout"], 3600)
 
 
 class LibreOfficeApiTests(unittest.TestCase):

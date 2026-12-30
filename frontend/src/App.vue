@@ -354,7 +354,7 @@ async function startSmartDetect(){
    smartProgress.message=trialEnabled.value?"正在检测原件、调用 LibreOffice 渲染页面，请稍候…":smartLoadingText.value;
   }
   const endpoint=fileKind(smartTender.value)==="xlsx"?"/smart/excel-detect":"/smart/word-detect";
-  const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?3600000:600000});
+  const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?0:600000});
   if(run!==detectRun)return;
   stopProgressPolling();
   smartProgress.percent=100;smartProgress.message="检测完成";

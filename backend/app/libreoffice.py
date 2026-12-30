@@ -6,6 +6,19 @@ import tempfile
 from pathlib import Path
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+DEFAULT_RENDER_TIMEOUT = 1800
+
+
+def configured_render_timeout():
+    raw = os.getenv("LIBREOFFICE_TIMEOUT", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return DEFAULT_RENDER_TIMEOUT
 
 
 class LibreOfficeError(RuntimeError):
@@ -123,9 +136,11 @@ def libreoffice_status():
     return {"available": True, "path": str(exe), "message": "已检测到 LibreOffice"}
 
 
-def render_pdf(source_path, out_dir, timeout=180):
+def render_pdf(source_path, out_dir, timeout=None):
     if Path(source_path).suffix.lower() not in (".docx", ".xlsx"):
         raise ValueError("页面对照仅支持 DOCX 和 XLSX")
+    if timeout is None:
+        timeout = configured_render_timeout()
     extension = "pdf"
     exe = find_libreoffice()
     if exe is None:
@@ -164,7 +179,9 @@ def render_pdf(source_path, out_dir, timeout=180):
                 creationflags=CREATE_NO_WINDOW,
             )
         except subprocess.TimeoutExpired as exc:
-            raise LibreOfficeConversionError(f"LibreOffice 转换超时（{timeout} 秒）") from exc
+            raise LibreOfficeConversionError(
+                f"LibreOffice 转换超时（{timeout} 秒）；可设置环境变量 LIBREOFFICE_TIMEOUT 调整单份转换时限"
+            ) from exc
         except OSError as exc:
             raise LibreOfficeConversionError(f"无法启动 LibreOffice：{exc}") from exc
     if proc.returncode != 0:
