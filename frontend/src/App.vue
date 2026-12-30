@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import WordPreview from "./WordPreview.vue";
-import WordText from "./WordText.vue";
 import FormatChanges from "./FormatChanges.vue";
 import PageCompare from "./PageCompare.vue";
 import { ElMessageBox } from "element-plus";
@@ -28,6 +27,7 @@ const trialEnabled=ref(false),trialResult=ref<any>(null),structureError=ref("");
 const recentJobs=ref<any[]>([]),recentLoading=ref(false);
 const historyOpen=ref(true),selectedJobIds=ref<string[]>([]),historyBusy=ref(false);
 const redetectOpen=ref(false),redetectJob=ref<any>(null),redetectTrial=ref(false);
+const risksVisited=ref(false);
 const allRecentSelected=computed(()=>recentJobs.value.length>0&&selectedJobIds.value.length===recentJobs.value.length);
 const smartDrag=ref<"tender"|"bid"|"">("");
 const alignedSections=computed(()=>((smartResult.value?.sections||[]) as any[]).filter(s=>s.status!=="extra"));
@@ -40,6 +40,7 @@ const activeAlignedIndex=computed(()=>{
 const sectionFilter=ref("all");
 const expanded=reactive<Record<string,boolean>>({});
 const activeView=ref<"home"|"compare"|"risks"|"visual">("home");
+watch(activeView,view=>{if(view==="risks"&&smartResult.value)risksVisited.value=true;});
 const officeStatus=ref<{available:boolean;path?:string|null;message:string}|null>(null),officeStatusLoading=ref(false);
 const smartReady=computed(()=>!!smartTender.value&&!!smartBid.value&&fileKind(smartTender.value)===fileKind(smartBid.value));
 const isExcel=computed(()=>smartResult.value?.kind==="excel"||(!smartResult.value&&fileKind(smartTender.value||smartBid.value)==="xlsx"));
@@ -50,6 +51,10 @@ const guides=[
  {view:"visual",title:"页面对照",text:"Word 按章节定位原页，Excel 按打印页配对，查看页面文字与画面差异。"}
 ];
 const stackSheets=ref(false);
+watch(stackSheets,()=>{
+ compareHeights.clear();compareRevision++;compareReadyItems=null;compareCacheRev=-1;
+ nextTick(()=>updateCompareWindow(true));
+});
 const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
 const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在定位模板章节并核对投标文件，大文件可能需要几分钟…");
 function fileKind(file:File|null){return file&&file.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx";}
@@ -75,11 +80,121 @@ const formatGroups=computed(()=>{
  }
  return result
 })
-function focusFormatRow(id:string,index:number){
- const row=document.getElementById('aligned-'+id+'-row-'+index)
- document.querySelector(".risk-target")?.classList.remove("risk-target")
- row?.classList.add("risk-target")
- row?.scrollIntoView({behavior:"smooth",block:"center"})
+type CompareItem={key:string,kind:"sec",sec:any}|{key:string,kind:"row",sec:any,r:any,ri:number};
+const compareHeights=new Map<string,number>();
+const compareItems=computed<CompareItem[]>(()=>{
+ const next:CompareItem[]=[];
+ for(const sec of alignedSections.value){
+  next.push({key:"sec-"+sec.id,kind:"sec",sec});
+  const rows=sec.rows||[];
+  for(let ri=0;ri<rows.length;ri++)next.push({key:"row-"+sec.id+"-"+ri,kind:"row",sec,r:rows[ri],ri});
+ }
+ return next;
+});
+function estimateCompareHeight(item:CompareItem){
+ if(item.kind==="sec")return 46;
+ const r=item.r;
+ if(r.t_images?.length||r.b_images?.length)return 190;
+ if(r.type==="sheet_row"||r.type==="table_row")return 58;
+ if(String(r.type).startsWith("table_"))return 130;
+ const t=String(r.t||"").length,b=String(r.b||"").length;
+ const lines=Math.max(1,Math.ceil(Math.max(t,b)/42));
+ return Math.min(280,28+Math.max(0,lines-1)*22);
+}
+const compareWin=reactive({top:0,bottom:0,items:[] as CompareItem[]});
+let compareOffsets:number[]=[];
+let compareReadyItems:CompareItem[]|null=null;
+let compareCacheRev=-1,compareRevision=0;
+let alignMeasureRaf=0,compareMeasureRaf=0,jumpTargetKey="";
+function scheduleCompareMeasure(){
+ if(compareMeasureRaf)return;
+ compareMeasureRaf=requestAnimationFrame(()=>{compareMeasureRaf=0;measureCompareItems();});
+}
+function ensureCompareOffsets(items:CompareItem[]){
+ if(compareReadyItems===items&&compareCacheRev===compareRevision)return;
+ compareOffsets=new Array(items.length+1);
+ let y=0;
+ for(let i=0;i<items.length;i++){
+  compareOffsets[i]=y;
+  y+=compareHeights.get(items[i].key)??estimateCompareHeight(items[i]);
+ }
+ compareOffsets[items.length]=y;
+ compareReadyItems=items;
+ compareCacheRev=compareRevision;
+}
+function updateCompareWindow(force=false){
+ const container=alignedViewport();
+ const items=compareItems.value;
+ if(!container||!container.clientHeight||!items.length){
+  if(items.length||compareWin.items.length){
+   if(compareWin.top)compareWin.top=0;
+   if(compareWin.bottom)compareWin.bottom=0;
+   if(compareWin.items.length)compareWin.items=[];
+   compareReadyItems=null;compareCacheRev=-1;
+  }
+  return;
+ }
+ ensureCompareOffsets(items);
+ const viewH=container.clientHeight,overscan=Math.max(500,Math.round(viewH*.8));
+ const topY=Math.max(0,container.scrollTop-overscan),bottomY=container.scrollTop+viewH+overscan;
+ let lo=0,hi=items.length;
+ while(lo<hi){const mid=(lo+hi)>>1;if(compareOffsets[mid+1]<=topY)lo=mid+1;else hi=mid;}
+ const start=Math.min(lo,items.length-1);
+ let end=start;
+ while(end<items.length&&compareOffsets[end]<bottomY)end++;
+ if(end===start)end=start+1;
+ const top=compareOffsets[start],bottom=compareOffsets[items.length]-compareOffsets[end];
+ const slice=items.slice(start,end);
+ const same=!force&&compareWin.top===top&&compareWin.bottom===bottom&&compareWin.items.length===slice.length&&compareWin.items.every((it,i)=>it.key===slice[i].key);
+ if(same)return;
+ compareWin.top=top;compareWin.bottom=bottom;compareWin.items=slice;
+ scheduleCompareMeasure();
+}
+function measureCompareItems(){
+ const container=alignedViewport();
+ if(!container||!container.clientHeight)return;
+ let changed=false;
+ const els=container.querySelectorAll<HTMLElement>(".v-item[data-vkey]");
+ for(const el of els){
+  const key=el.dataset.vkey||"";
+  const h=el.offsetHeight;
+  if(key&&h>0&&compareHeights.get(key)!==h){compareHeights.set(key,h);changed=true;}
+ }
+ if(changed){compareRevision++;updateCompareWindow(true);}
+}
+function onAlignedImgLoad(){
+ if(alignMeasureRaf)return;
+ alignMeasureRaf=requestAnimationFrame(()=>{alignMeasureRaf=0;measureCompareItems();});
+}
+async function focusFormatRow(id:string,index:number){
+ const key="row-"+id+"-"+index;
+ const container=alignedViewport();
+ const items=compareItems.value;
+ const idx=items.findIndex(it=>it.key===key);
+ if(container&&idx>=0){
+  ensureCompareOffsets(items);
+  const est=compareHeights.get(key)??estimateCompareHeight(items[idx]);
+  container.scrollTop=Math.max(0,compareOffsets[idx]-container.clientHeight/2+est/2);
+  jumpLockUntil=Date.now()+180;
+  updateCompareWindow(true);
+  await nextTick();
+  requestAnimationFrame(()=>{
+   measureCompareItems();
+   const row=document.getElementById('aligned-'+id+'-row-'+index);
+   if(row){
+    const r=row.getBoundingClientRect(),c=container.getBoundingClientRect(),sticky=alignedStickyHeight(container);
+    const delta=(r.top+r.height/2)-(c.top+sticky+(c.height-sticky)/2);
+    if(Math.abs(delta)>4)container.scrollTop+=delta;
+    document.querySelector(".risk-target")?.classList.remove("risk-target");
+    row.classList.add("risk-target");
+   }
+  });
+  return;
+ }
+ const row=document.getElementById('aligned-'+id+'-row-'+index);
+ document.querySelector(".risk-target")?.classList.remove("risk-target");
+ row?.classList.add("risk-target");
+ row?.scrollIntoView({behavior:"smooth",block:"center"});
 }
 type View="home"|"compare"|"risks"|"visual"
 const VIEWS:View[]=["home","compare","risks","visual"]
@@ -108,6 +223,7 @@ function restoreViewScroll(view:View){
    if(main)main.scrollTop=savedScroll.compare?.main||0;
    const side=document.querySelector<HTMLElement>(".outline-list");
    if(side)side.scrollTop=savedScroll.compare?.side||0;
+   updateCompareWindow(true);
    syncActiveAligned();
   }else if(view==="risks"){
    const main=document.querySelector<HTMLElement>(".diff-main");
@@ -184,6 +300,7 @@ function clearReport(){
  stopProgressPolling();
  smartResult.value=null;trialResult.value=null;structureError.value="";
  smartJobId.value="";
+ risksVisited.value=false;
  smartError.value="";
  resetViewScroll();
  setJobParam("");
@@ -457,11 +574,17 @@ async function stopSmartDetect(){
 async function initializeReport(){
  stackSheets.value=isExcel.value&&alignedSections.value.some(s=>s.rows?.some((r:any)=>r.cols>=8));
  for(const k of Object.keys(expanded))delete expanded[k];
- for(const s of smartResult.value?.sections||[])expanded[s.id]=s.status==="critical"||s.status==="missing";
+ const allSections=smartResult.value?.sections||[];
+ const bigReport=allSections.reduce((n:number,s:any)=>n+(s.rows?.length||0),0)>600;
+ if(!bigReport)for(const s of allSections)expanded[s.id]=s.status==="critical"||s.status==="missing";
  sectionFilter.value="all";
  activeAlignedId.value="";
+ jumpTargetKey="";
+ compareHeights.clear();compareRevision++;compareReadyItems=null;compareCacheRev=-1;
+ compareWin.top=0;compareWin.bottom=0;compareWin.items=[];
  await nextTick();
  window.scrollTo({top:0});
+ updateCompareWindow(true);
  syncActiveAligned();
 }
 async function fetchTrialReport(jobId:string){
@@ -473,6 +596,7 @@ async function fetchTrialReport(jobId:string){
 async function applyJobResult(jobId:string,result:any){
  const nextTrial=result?.trial?await fetchTrialReport(jobId):null;
  if(scrollJobId!==jobId)resetViewScroll(jobId);
+ risksVisited.value=false;
  structureError.value=result?.error||"";
  smartResult.value=structureError.value?null:result;
  smartJobId.value=jobId;
@@ -595,31 +719,69 @@ function syncActiveAligned(){
  if(activeView.value!=="compare"||Date.now()<jumpLockUntil)return;
  const list=alignedSections.value;
  const container=alignedViewport();
- if(!list.length||!container)return;
+ if(!list.length||!container||!container.clientHeight)return;
  if(container.scrollHeight>container.clientHeight+2&&container.scrollTop+container.clientHeight>=container.scrollHeight-2){
   activeAlignedId.value=String(list[list.length-1].id);
   return;
  }
- const threshold=container.getBoundingClientRect().top+alignedStickyHeight(container)+20;
+ const items=compareItems.value;
+ ensureCompareOffsets(items);
+ const probe=container.scrollTop+20;
  let current=list[0];
- for(const sec of list){
-  const el=document.getElementById("aligned-"+sec.id);
-  if(el&&el.getBoundingClientRect().top<=threshold)current=sec;else break;
+ for(let i=0;i<items.length;i++){
+  const item=items[i];
+  if(item.kind!=="sec")continue;
+  if(compareOffsets[i]<=probe)current=item.sec;else break;
  }
  activeAlignedId.value=String(current.id);
 }
 function onAlignedScroll(){
  if(scrollRaf)return;
- scrollRaf=requestAnimationFrame(()=>{scrollRaf=0;syncActiveAligned();});
+ scrollRaf=requestAnimationFrame(()=>{
+  scrollRaf=0;
+  updateCompareWindow();
+  syncActiveAligned();
+ });
+}
+function settleAlignedJump(n=0){
+ if(!jumpTargetKey)return;
+ const container=alignedViewport();
+ if(!container)return;
+ const wrap=[...container.querySelectorAll<HTMLElement>(".v-item[data-vkey]")].find(el=>el.dataset.vkey===jumpTargetKey);
+ if(!wrap)return;
+ const title=wrap.querySelector<HTMLElement>(".aligned-sec-title")||wrap;
+ const desired=alignedStickyHeight(container)+6;
+ const actual=title.getBoundingClientRect().top-container.getBoundingClientRect().top;
+ if(Math.abs(actual-desired)>1&&n<4){
+  container.scrollTop+=actual-desired;
+  updateCompareWindow(true);
+  requestAnimationFrame(()=>settleAlignedJump(n+1));
+ }else if(n<2){
+  measureCompareItems();
+  requestAnimationFrame(()=>settleAlignedJump(n+1));
+ }
 }
 function jumpToAligned(id:string|number){
- const el=document.getElementById("aligned-"+id);
  const container=alignedViewport();
- if(!el||!container)return;
+ if(!container||!container.clientHeight)return;
+ const items=compareItems.value;
+ const idx=items.findIndex(it=>it.kind==="sec"&&String(it.sec.id)===String(id));
+ const el=document.getElementById("aligned-"+id);
+ if(idx<0&&!el)return;
  activeAlignedId.value=String(id);
- jumpLockUntil=Date.now()+120;
- const top=el.getBoundingClientRect().top-container.getBoundingClientRect().top+container.scrollTop-alignedStickyHeight(container)-6;
- container.scrollTo({top:Math.max(0,top)});
+ jumpLockUntil=Date.now()+250;
+ if(idx>=0){
+  ensureCompareOffsets(items);
+  jumpTargetKey=items[idx].key;
+  container.scrollTop=Math.max(0,compareOffsets[idx]-6);
+  updateCompareWindow(true);
+  requestAnimationFrame(()=>settleAlignedJump(0));
+  return;
+ }
+ if(el){
+  const top=el.getBoundingClientRect().top-container.getBoundingClientRect().top+container.scrollTop-alignedStickyHeight(container)-6;
+  container.scrollTo({top:Math.max(0,top)});
+ }
 }
 function stepAligned(delta:number){
  const list=alignedSections.value;
@@ -693,7 +855,7 @@ function assetUrl(url:string){return url;}
    <nav class="main-nav">
     <button class="nav-item" :class="{active:activeView==='home'}" @click="goView('home')">智能检测</button>
     <button class="nav-item" :class="{active:activeView==='compare'}" :disabled="!smartResult" @click="goView('compare')">{{isExcel?"工作表对照":"章节对照"}}</button>
-    <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单<em v-if="smartResult?.summary?.critical" class="crit">{{smartResult.summary.critical}}</em><em v-else-if="smartResult" class="warn">{{smartResult.findings?.length||0}}</em></button>
+    <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单</button>
     <button class="nav-item" :class="{active:activeView==='visual'}" :disabled="!trialResult" @click="goView('visual')">页面对照</button>
    </nav>
    <div class="topbar-actions">
@@ -754,7 +916,7 @@ function assetUrl(url:string){return url;}
    <WordPreview v-if="hasPreview" ref="wordPreview" :key="smartJobId" :report="trialResult" @back="returnFromPreview"/>
    <PageCompare v-else-if="trialResult" :key="smartJobId" :report="trialResult" :job="smartJobId"/>
   </div>
-  <div v-if="activeView==='home'" class="view-scroll home-view">
+  <div v-show="activeView==='home'" class="view-scroll home-view">
   <section class="upload-home">
    <div class="upload-panel" :aria-busy="smartBusy">
     <div class="smart-uploads">
@@ -825,7 +987,7 @@ function assetUrl(url:string){return url;}
   </section>
   </div>
 
-  <div v-else-if="activeView==='compare'" class="view-fill">
+  <div v-show="activeView==='compare'" class="view-fill">
   <section v-if="smartResult" id="smart-result" class="smart-result">
    <div class="compare-layout">
    <section class="preview-panel compare-frame">
@@ -839,93 +1001,97 @@ function assetUrl(url:string){return url;}
     </div>
     <div class="aligned-scroll" :class="{'stack-sheets':isExcel&&stackSheets}" @scroll.passive="onAlignedScroll">
      <div class="aligned-header"><span>{{isExcel?"招标模板工作表（原文）":"招标文件格式章节（原文）"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件（对应内容）"}}</span></div>
-     <template v-for="sec in alignedSections" :key="'al-'+sec.id">
-      <div :id="'aligned-'+sec.id" class="aligned-sec-title" :class="sec.status">
-       <span>{{String(sec.index).padStart(2,"0")}} · {{sec.title}}<small v-if="multiResult&&sec.source_file" class="source-file">{{sec.source_file}}</small></span>
-       <el-tag size="small" :type="secStatusType[sec.status]">{{sec.status_label}}</el-tag>
-      </div>
-      <FormatChanges v-if="formatGroups.has(sec.id)" :finding="formatGroups.get(sec.id)!.finding" :has-preview="hasPreview"
-       @locate="focusFormatRow(sec.id,$event)" @preview="previewRisk(sec.id,formatGroups.get(sec.id)!.index)"/>
-      <button v-for="entry in previewRows.get(sec.id+'/section')" :key="'section-'+entry.index" class="preview-risk" @click="previewRisk(sec.id,entry.index)">
-       <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
-      </button>
-      <template v-for="(r,ri) in sec.rows" :key="sec.id+'-'+ri">
-       <div v-if="r.type==='pair'" :id="'aligned-'+sec.id+'-row-'+ri" class="aligned-row" :class="rowClass(r)">
-        <div class="aligned-cell t">
-         <WordText :parts="r.t_parts" :text="r.t"/>
-         <div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
-         <small v-if="r.note">{{r.note}}</small>
-        </div>
-        <div class="aligned-cell b">
-         <WordText :parts="r.b_parts" :text="r.b"/>
-         <div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
-         <small v-if="r.note">{{r.note}}</small>
-        </div>
+     <div v-if="compareWin.top" class="v-spacer" :style="{height:compareWin.top+'px'}" aria-hidden="true"></div>
+     <template v-for="item in compareWin.items" :key="item.key">
+      <div v-if="item.kind==='sec'" class="v-item" :data-vkey="item.key">
+       <div :id="'aligned-'+item.sec.id" class="aligned-sec-title" :class="item.sec.status">
+        <span>{{String(item.sec.index).padStart(2,"0")}} · {{item.sec.title}}<small v-if="multiResult&&item.sec.source_file" class="source-file">{{item.sec.source_file}}</small></span>
+        <el-tag size="small" :type="secStatusType[item.sec.status]">{{item.sec.status_label}}</el-tag>
        </div>
-       <div v-else-if="r.type==='sheet_row'" class="aligned-row sheet-row" :class="rowClass(r)">
-        <div class="aligned-cell t" :data-row="r.row">
-         <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
-          <div v-for="c in r.t_cells" :key="'t-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
-         </div>
-         <span v-else class="empty">（模板无此行）</span>
-         <small v-if="r.note">{{r.note}}</small>
-        </div>
-        <div class="aligned-cell b" :data-row="r.row">
-         <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
-          <div v-for="c in r.b_cells" :key="'b-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
-         </div>
-         <span v-else class="empty">（我方无此行）</span>
-        </div>
-       </div>
-       <div v-else-if="r.type==='added'" class="aligned-row row-added">
-        <div class="aligned-cell t empty">（模板无）</div>
-        <div class="aligned-cell b">{{r.b}}</div>
-       </div>
-       <div v-else-if="r.type==='missing'" class="aligned-row row-missing">
-        <div class="aligned-cell t">{{r.t}}<small v-if="r.note">{{r.note}}</small></div>
-        <div class="aligned-cell b empty">（我方无）</div>
-       </div>
-       <div v-else-if="r.type==='image_pair'||r.type==='image_added'||r.type==='image_missing'" class="aligned-row" :class="rowClass(r)">
-        <div class="aligned-cell t">
-         <div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
-         <span v-else class="empty">（模板无）</span>
-        </div>
-        <div class="aligned-cell b">
-         <div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
-         <span v-else class="empty">（我方无）</span>
-         <small v-if="r.note">{{r.note}}</small>
-        </div>
-       </div>
-       <div v-else-if="r.type==='table_row'" class="aligned-row sheet-row" :class="rowClass(r)">
-        <div class="aligned-cell t word-cell" :data-row="wordRowNumber(r,'t')">
-         <div v-if="r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
-          <div v-for="(c,ci) in r.t_cells" :key="'wt-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
-         </div>
-         <span v-else class="empty">（模板无此行）</span>
-         <small v-if="r.note">{{r.note}}</small>
-        </div>
-        <div class="aligned-cell b word-cell" :data-row="wordRowNumber(r,'b')">
-         <div v-if="r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(r)">
-          <div v-for="(c,ci) in r.b_cells" :key="'wb-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
-         </div>
-         <span v-else class="empty">（我方无此行）</span>
-        </div>
-       </div>
-       <div v-else-if="r.type.startsWith('table_')" class="aligned-row" :class="rowClass(r)">
-        <div class="aligned-cell t">
-         <table v-if="r.type!=='table_added'" class="mini-tbl"><tr v-for="(row,x) in r.t" :key="x"><td v-for="(c,y) in row" :key="y">{{c}}</td></tr></table>
-         <span v-else class="empty">（模板无）</span>
-        </div>
-        <div class="aligned-cell b">
-         <table v-if="r.type!=='table_missing'" class="mini-tbl"><tr v-for="(row,x) in r.b" :key="x"><td v-for="(c,y) in row" :key="y">{{c}}</td></tr></table>
-         <span v-else class="empty">（我方无）</span>
-        </div>
-       </div>
-       <button v-for="entry in previewRows.get(sec.id+'/'+ri)" :key="'risk-'+entry.index" class="preview-risk" @click="previewRisk(sec.id,entry.index)">
+       <FormatChanges v-if="formatGroups.has(item.sec.id)" :finding="formatGroups.get(item.sec.id)!.finding" :has-preview="hasPreview"
+        @locate="focusFormatRow(item.sec.id,$event)" @preview="previewRisk(item.sec.id,formatGroups.get(item.sec.id)!.index)"/>
+       <button v-for="entry in previewRows.get(item.sec.id+'/section')" :key="'section-'+entry.index" class="preview-risk" @click="previewRisk(item.sec.id,entry.index)">
         <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
        </button>
-      </template>
+      </div>
+      <div v-else class="v-item" :data-vkey="item.key">
+       <div v-if="item.r.type==='pair'" :id="'aligned-'+item.sec.id+'-row-'+item.ri" class="aligned-row" :class="rowClass(item.r)">
+        <div class="aligned-cell t">
+         <template v-if="item.r.t_parts?.length"><span v-for="(part,pi) in item.r.t_parts" :key="pi" :class="'seg seg-'+part.kind">{{part.text}}</span></template><template v-else>{{item.r.t}}</template>
+         <div v-if="item.r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in item.r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async" @load="onAlignedImgLoad"/></div>
+         <small v-if="item.r.note">{{item.r.note}}</small>
+        </div>
+        <div class="aligned-cell b">
+         <template v-if="item.r.b_parts?.length"><span v-for="(part,pi) in item.r.b_parts" :key="pi" :class="'seg seg-'+part.kind">{{part.text}}</span></template><template v-else>{{item.r.b}}</template>
+         <div v-if="item.r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in item.r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async" @load="onAlignedImgLoad"/></div>
+         <small v-if="item.r.note">{{item.r.note}}</small>
+        </div>
+       </div>
+       <div v-else-if="item.r.type==='sheet_row'" class="aligned-row sheet-row" :class="rowClass(item.r)">
+        <div class="aligned-cell t" :data-row="item.r.row">
+         <div v-if="item.r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(item.r)">
+          <div v-for="c in item.r.t_cells" :key="'t-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（模板无此行）</span>
+         <small v-if="item.r.note">{{item.r.note}}</small>
+        </div>
+        <div class="aligned-cell b" :data-row="item.r.row">
+         <div v-if="item.r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(item.r)">
+          <div v-for="c in item.r.b_cells" :key="'b-'+c.coord" class="xcell" :class="'x-'+c.kind" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（我方无此行）</span>
+        </div>
+       </div>
+       <div v-else-if="item.r.type==='added'" class="aligned-row row-added">
+        <div class="aligned-cell t empty">（模板无）</div>
+        <div class="aligned-cell b">{{item.r.b}}</div>
+       </div>
+       <div v-else-if="item.r.type==='missing'" class="aligned-row row-missing">
+        <div class="aligned-cell t">{{item.r.t}}<small v-if="item.r.note">{{item.r.note}}</small></div>
+        <div class="aligned-cell b empty">（我方无）</div>
+       </div>
+       <div v-else-if="item.r.type==='image_pair'||item.r.type==='image_added'||item.r.type==='image_missing'" class="aligned-row" :class="rowClass(item.r)">
+        <div class="aligned-cell t">
+         <div v-if="item.r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in item.r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async" @load="onAlignedImgLoad"/></div>
+         <span v-else class="empty">（模板无）</span>
+        </div>
+        <div class="aligned-cell b">
+         <div v-if="item.r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in item.r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async" @load="onAlignedImgLoad"/></div>
+         <span v-else class="empty">（我方无）</span>
+         <small v-if="item.r.note">{{item.r.note}}</small>
+        </div>
+       </div>
+       <div v-else-if="item.r.type==='table_row'" class="aligned-row sheet-row" :class="rowClass(item.r)">
+        <div class="aligned-cell t word-cell" :data-row="wordRowNumber(item.r,'t')">
+         <div v-if="item.r.t_cells?.length" class="sheet-cells" :style="sheetGridStyle(item.r)">
+          <div v-for="(c,ci) in item.r.t_cells" :key="'wt-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（模板无此行）</span>
+         <small v-if="item.r.note">{{item.r.note}}</small>
+        </div>
+        <div class="aligned-cell b word-cell" :data-row="wordRowNumber(item.r,'b')">
+         <div v-if="item.r.b_cells?.length" class="sheet-cells" :style="sheetGridStyle(item.r)">
+          <div v-for="(c,ci) in item.r.b_cells" :key="'wb-'+ci" class="xcell" :class="['x-'+(c.kind||'fixed'),{'x-blank':!c.value}]" :style="cellStyle(c)" :title="c.coord">{{c.value}}</div>
+         </div>
+         <span v-else class="empty">（我方无此行）</span>
+        </div>
+       </div>
+       <div v-else-if="item.r.type.startsWith('table_')" class="aligned-row" :class="rowClass(item.r)">
+        <div class="aligned-cell t">
+         <table v-if="item.r.type!=='table_added'" class="mini-tbl"><tr v-for="(row,x) in item.r.t" :key="x"><td v-for="(c,y) in row" :key="y">{{c}}</td></tr></table>
+         <span v-else class="empty">（模板无）</span>
+        </div>
+        <div class="aligned-cell b">
+         <table v-if="item.r.type!=='table_missing'" class="mini-tbl"><tr v-for="(row,x) in item.r.b" :key="x"><td v-for="(c,y) in row" :key="y">{{c}}</td></tr></table>
+         <span v-else class="empty">（我方无）</span>
+        </div>
+       </div>
+       <button v-for="entry in previewRows.get(item.sec.id+'/'+item.ri)" :key="'risk-'+entry.index" class="preview-risk" @click="previewRisk(item.sec.id,entry.index)">
+        <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
+       </button>
+      </div>
      </template>
+     <div v-if="compareWin.bottom" class="v-spacer" :style="{height:compareWin.bottom+'px'}" aria-hidden="true"></div>
     </div>
    </section>
    <aside v-if="alignedSections.length" class="compare-nav">
@@ -948,8 +1114,8 @@ function assetUrl(url:string){return url;}
   <div v-else class="empty-view"><p>还没有智能检测结果。</p><el-button type="primary" @click="goView('home')">去上传文件</el-button></div>
   </div>
 
-  <div v-else-if="activeView==='risks'" class="view-fill risks-view">
-  <template v-if="smartResult">
+  <div v-show="activeView==='risks'" class="view-fill risks-view">
+  <template v-if="smartResult&&(risksVisited||activeView==='risks')">
    <section class="view-page">
    <div class="risk-actions">
     <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
@@ -1008,8 +1174,8 @@ function assetUrl(url:string){return url;}
         <div class="diff-head"><span>{{isExcel?"招标模板工作表（原文）":"招标模板原文 / 规定格式"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件"}}</span></div>
         <div v-for="(r,ri) in sec.rows" :key="ri" :data-report-row="ri">
          <div v-if="r.type==='pair'" class="diff-row" :class="rowClass(r)">
-          <div class="cell t"><WordText :parts="r.t_parts" :text="r.t"/><div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
-          <div class="cell b"><WordText :parts="r.b_parts" :text="r.b"/><div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
+          <div class="cell t"><template v-if="r.t_parts?.length"><span v-for="(part,pi) in r.t_parts" :key="pi" :class="'seg seg-'+part.kind">{{part.text}}</span></template><template v-else>{{r.t}}</template><div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async"/></div><small v-if="r.note">{{r.note}}</small></div>
+          <div class="cell b"><template v-if="r.b_parts?.length"><span v-for="(part,pi) in r.b_parts" :key="pi" :class="'seg seg-'+part.kind">{{part.text}}</span></template><template v-else>{{r.b}}</template><div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async"/></div><small v-if="r.note">{{r.note}}</small></div>
          </div>
          <div v-else-if="r.type==='sheet_row'" class="diff-row sheet-row" :class="[rowClass(r),{'wide-sheet':r.cols>=8}]">
           <div class="cell t" :data-row="r.row">
@@ -1036,11 +1202,11 @@ function assetUrl(url:string){return url;}
          </div>
          <div v-else-if="r.type==='image_pair'||r.type==='image_added'||r.type==='image_missing'" class="diff-row" :class="rowClass(r)">
           <div class="cell t">
-           <div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
+           <div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async"/></div>
            <span v-else class="empty">（模板无）</span>
           </div>
           <div class="cell b">
-           <div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
+           <div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy" decoding="async"/></div>
            <span v-else class="empty">（我方无）</span>
           </div>
          </div>

@@ -30,8 +30,6 @@ button{color:inherit}
 .nav-item:hover:not(:disabled),.nav-item.active{color:var(--blue);border-color:currentColor}
 .nav-item.active{font-weight:600}
 .nav-item:disabled{color:#798699;cursor:default}
-.nav-item em{font:600 12px var(--sans);padding:1px 5px;border-radius:3px;background:var(--amber-soft);color:#905505}
-.nav-item em.crit{background:var(--red-soft);color:#b12828}
 .local{margin-left:0;gap:7px;color:var(--text-2);font-size:13px;white-space:nowrap}
 .local svg,.drop-action svg,.smart-buttons svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
 .topbar-actions{display:flex;align-items:center;gap:10px;margin-left:auto;flex:0 0 auto}
