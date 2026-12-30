@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import WordPreview from "./WordPreview.vue";
+import WordText from "./WordText.vue";
+import FormatChanges from "./FormatChanges.vue";
 import PageCompare from "./PageCompare.vue";
 import axios from "axios";
 const uploads=computed(()=>[
@@ -47,6 +49,7 @@ const previewRows=computed(()=>{
  const groups=new Map<string,{finding:any,index:number}[]>()
  if(hasPreview.value)for(const sec of alignedSections.value){
   sec.findings.forEach((finding:any,index:number)=>{
+   if(finding.rule_id==="FORMAT_OR_LAYOUT_CHANGED"&&finding.detail?.changes)return
    const key=sec.id+"/"+(finding.row_index??"section")
    if(!groups.has(key))groups.set(key,[])
    groups.get(key)!.push({finding,index})
@@ -54,6 +57,20 @@ const previewRows=computed(()=>{
  }
  return groups
 })
+const formatGroups=computed(()=>{
+ const result=new Map<string,{finding:any,index:number}>()
+ for(const sec of alignedSections.value){
+  const index=sec.findings.findIndex((f:any)=>f.rule_id==="FORMAT_OR_LAYOUT_CHANGED"&&f.detail?.changes)
+  if(index>=0)result.set(sec.id,{finding:sec.findings[index],index})
+ }
+ return result
+})
+function focusFormatRow(id:string,index:number){
+ const row=document.getElementById('aligned-'+id+'-row-'+index)
+ document.querySelector(".risk-target")?.classList.remove("risk-target")
+ row?.classList.add("risk-target")
+ row?.scrollIntoView({behavior:"smooth",block:"center"})
+}
 type View="home"|"compare"|"risks"|"visual"
 const VIEWS:View[]=["home","compare","risks","visual"]
 let previousView:View="home",previousY=0
@@ -119,7 +136,7 @@ const sevLabel:Record<string,string>={critical:"严重",manual_review:"复核",i
 const sevType:Record<string,any>={critical:"danger",manual_review:"warning",info:"info"};
 const statusText:Record<string,string>={queued:"排队中",running:"检测中",completed:"已完成",failed:"失败",critical:"严重风险",review_required:"需人工复核",no_configured_rule_violation:"未发现规则异常",manual_review:"人工复核",info:"提示",filled:"已填写",unchanged:"未改动",extra:"模板外新增",missing:"章节缺失"};
 function cnStatus(s:string){return statusText[s]||s||"—";}
-const ruleLabels:Record<string,string>={ADDED_CONTENT:"新增段落",EXTRA_BID_SECTION:"模板外章节",EXTRA_TABLE_ADDED:"新增表格",FIXED_TEXT_CHANGED:"固定文字改动",FORMAT_OR_LAYOUT_CHANGED:"排版格式差异",IMAGE_OR_SEAL_ADDED:"图片/签章增加",IMAGE_OR_SEAL_MISSING:"图片/签章缺失",PARAGRAPH_EXTRA_TEXT:"段落额外文字",SECTION_TITLE_CHANGED:"章节标题改动",SECTION_TITLE_OPTION_CHANGED:"标题选项填写",TABLE_ROW_OR_HEADER_CHANGED:"表格行/表头改动",TABLE_STRUCTURE_CHANGED:"表格结构变化",TEMPLATE_ITEM_REWRITTEN:"模板条目改写",TEMPLATE_SECTION_MISSING:"模板章节缺失",TEMPLATE_TABLE_MISSING:"模板表格缺失",TEMPLATE_TEXT_MISSING:"模板文字缺失",TABLE_LABEL_FILLED:"表格标签后填写",TABLE_FIXED_CELL_CHANGED:"表格固定单元格改动",TABLE_FIXED_CELL_CLEARED:"表格固定单元格被清空",SHEET_MISSING:"模板工作表缺失",EXTRA_SHEET:"模板外工作表",SHEET_ORDER_CHANGED:"工作表顺序变化",SHEET_STATE_CHANGED:"工作表可见状态变化",SHEET_PROTECTION_CHANGED:"工作表保护状态变化",MERGED_RANGES_CHANGED:"合并单元格变化",PRINT_AREA_CHANGED:"打印区域变化",PAGE_SETUP_CHANGED:"页面设置变化",FIXED_CELL_CHANGED:"固定单元格内容改动",FIXED_CELL_CLEARED:"固定单元格内容被清空",MIXED_TEXT_FILLED:"混合文本填写",FORMULA_CHANGED:"公式改动",CELL_STYLE_CHANGED:"单元格格式改动",FILLED_CELL_STYLE_CHANGED:"填写单元格格式变化",ROW_VISIBILITY_CHANGED:"行隐藏状态变化",COLUMN_VISIBILITY_CHANGED:"列隐藏状态变化",ROW_HEIGHT_CHANGED:"行高变化",COLUMN_WIDTH_CHANGED:"列宽变化",ORIGINAL_IMAGE_REMOVED:"原有图片/签章缺失",IMAGE_ADDED:"新增图片/签章",EXTRA_CELL_CONTENT:"模板外新增内容",EXTERNAL_LINK_TARGET_CHANGED:"外部链接目标变化",EXTERNAL_LINK_PATH_REWRITTEN:"外部链接路径重写",OOXML_FEATURE_INVENTORY_CHANGED:"工作簿对象数量变化",OOXML_FEATURE_PARTS_REVIEW:"工作簿对象部件变化"};
+const ruleLabels:Record<string,string>={ADDED_CONTENT:"新增段落",EXTRA_BID_SECTION:"模板外章节",EXTRA_TABLE_ADDED:"新增表格",FIELD_VALUE_REVIEW:"填写值复核",FIXED_TEXT_CHANGED:"固定文字改动",FORMAT_OR_LAYOUT_CHANGED:"排版格式差异",IMAGE_OR_SEAL_ADDED:"图片/签章增加",IMAGE_OR_SEAL_MISSING:"图片/签章缺失",PARAGRAPH_EXTRA_TEXT:"段落额外文字",SECTION_TITLE_CHANGED:"章节标题改动",SECTION_TITLE_OPTION_CHANGED:"标题选项填写",TABLE_ROW_OR_HEADER_CHANGED:"表格行/表头改动",TABLE_STRUCTURE_CHANGED:"表格结构变化",TEMPLATE_ITEM_REWRITTEN:"模板条目改写",TEMPLATE_SECTION_MISSING:"模板章节缺失",TEMPLATE_TABLE_MISSING:"模板表格缺失",TEMPLATE_TEXT_MISSING:"模板文字缺失",TABLE_LABEL_FILLED:"表格标签后填写",TABLE_FIXED_CELL_CHANGED:"表格固定单元格改动",TABLE_FIXED_CELL_CLEARED:"表格固定单元格被清空",SHEET_MISSING:"模板工作表缺失",EXTRA_SHEET:"模板外工作表",SHEET_ORDER_CHANGED:"工作表顺序变化",SHEET_STATE_CHANGED:"工作表可见状态变化",SHEET_PROTECTION_CHANGED:"工作表保护状态变化",MERGED_RANGES_CHANGED:"合并单元格变化",PRINT_AREA_CHANGED:"打印区域变化",PAGE_SETUP_CHANGED:"页面设置变化",FIXED_CELL_CHANGED:"固定单元格内容改动",FIXED_CELL_CLEARED:"固定单元格内容被清空",MIXED_TEXT_FILLED:"混合文本填写",FORMULA_CHANGED:"公式改动",CELL_STYLE_CHANGED:"单元格格式改动",FILLED_CELL_STYLE_CHANGED:"填写单元格格式变化",ROW_VISIBILITY_CHANGED:"行隐藏状态变化",COLUMN_VISIBILITY_CHANGED:"列隐藏状态变化",ROW_HEIGHT_CHANGED:"行高变化",COLUMN_WIDTH_CHANGED:"列宽变化",ORIGINAL_IMAGE_REMOVED:"原有图片/签章缺失",IMAGE_ADDED:"新增图片/签章",EXTRA_CELL_CONTENT:"模板外新增内容",EXTERNAL_LINK_TARGET_CHANGED:"外部链接目标变化",EXTERNAL_LINK_PATH_REWRITTEN:"外部链接路径重写",OOXML_FEATURE_INVENTORY_CHANGED:"工作簿对象数量变化",OOXML_FEATURE_PARTS_REVIEW:"工作簿对象部件变化"};
 function ruleText(id:string){return ruleLabels[id]||"规则核对";}
 function pickFile(which:"tender"|"bid",event:Event,append=false){
  const target=event.target as HTMLInputElement;
@@ -649,7 +666,8 @@ function assetUrl(url:string){return url;}
      <h3>{{isExcel?"工作表对照":"章节对照"}}</h3>
      <el-checkbox v-if="isExcel" v-model="stackSheets">按行上下对照</el-checkbox>
      <div class="preview-tools">
-      <span class="seg-legend"><i class="seg-swatch fill"></i>{{isExcel?"填写/新增单元格":"【】内可填写/填写值"}}</span>
+      <span class="seg-legend"><i class="seg-swatch fill"></i>{{isExcel?"填写/新增单元格":"模板空位与填写值"}}</span>
+      <span v-if="!isExcel" class="seg-legend"><i class="seg-swatch extra"></i>待复核文字</span>
       <span class="seg-legend"><i class="seg-swatch bad"></i>{{isExcel?"固定内容或格式异常":"固定文字异常"}}</span>
      </div>
     </div>
@@ -660,20 +678,20 @@ function assetUrl(url:string){return url;}
        <span>{{String(sec.index).padStart(2,"0")}} · {{sec.title}}<small v-if="multiResult&&sec.source_file" class="source-file">{{sec.source_file}}</small></span>
        <el-tag size="small" :type="secStatusType[sec.status]">{{sec.status_label}}</el-tag>
       </div>
+      <FormatChanges v-if="formatGroups.has(sec.id)" :finding="formatGroups.get(sec.id)!.finding" :has-preview="hasPreview"
+       @locate="focusFormatRow(sec.id,$event)" @preview="previewRisk(sec.id,formatGroups.get(sec.id)!.index)"/>
       <button v-for="entry in previewRows.get(sec.id+'/section')" :key="'section-'+entry.index" class="preview-risk" @click="previewRisk(sec.id,entry.index)">
        <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
       </button>
       <template v-for="(r,ri) in sec.rows" :key="sec.id+'-'+ri">
-       <div v-if="r.type==='pair'" class="aligned-row" :class="rowClass(r)">
+       <div v-if="r.type==='pair'" :id="'aligned-'+sec.id+'-row-'+ri" class="aligned-row" :class="rowClass(r)">
         <div class="aligned-cell t">
-         <template v-if="r.t_parts"><span v-for="(p,pi) in r.t_parts" :key="pi" :class="'seg seg-'+p.kind">{{p.text}}</span></template>
-         <template v-else>{{r.t}}</template>
+         <WordText :parts="r.t_parts" :text="r.t"/>
          <div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
          <small v-if="r.note">{{r.note}}</small>
         </div>
         <div class="aligned-cell b">
-         <template v-if="r.b_parts"><span v-for="(p,pi) in r.b_parts" :key="pi" :class="'seg seg-'+p.kind">{{p.text}}</span></template>
-         <template v-else>{{r.b}}</template>
+         <WordText :parts="r.b_parts" :text="r.b"/>
          <div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div>
          <small v-if="r.note">{{r.note}}</small>
         </div>
@@ -812,18 +830,22 @@ function assetUrl(url:string){return url;}
        </div>
       </div>
       <div v-if="expanded[sec.id]" class="sec-body">
-       <div v-for="(f,j) in sec.findings" :key="j" class="sec-finding" :class="f.severity" @click="hasPreview&&previewRisk(sec.id,j)">
+       <template v-for="(f,j) in sec.findings" :key="j">
+       <FormatChanges v-if="f.rule_id==='FORMAT_OR_LAYOUT_CHANGED'&&f.detail?.changes" :finding="f" :has-preview="hasPreview"
+        @locate="gotoSection(sec.id,$event)" @preview="previewRisk(sec.id,j)"/>
+       <div v-else class="sec-finding" :class="f.severity" @click="hasPreview&&previewRisk(sec.id,j)">
         <button v-if="hasPreview" class="open-page">查看原页</button>
         <el-tag size="small" :type="sevType[f.severity]">{{sevLabel[f.severity]||cnStatus(f.severity)}}</el-tag>
         <span>{{f.message}}</span>
         <code>{{ruleText(f.rule_id)}}</code>
        </div>
+       </template>
        <div v-if="sec.rows.length" class="diff-table">
         <div class="diff-head"><span>{{isExcel?"招标模板工作表（原文）":"招标模板原文 / 规定格式"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件"}}</span></div>
         <div v-for="(r,ri) in sec.rows" :key="ri" :data-report-row="ri">
          <div v-if="r.type==='pair'" class="diff-row" :class="rowClass(r)">
-          <div class="cell t">{{r.t}}<div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
-          <div class="cell b">{{r.b}}<div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
+          <div class="cell t"><WordText :parts="r.t_parts" :text="r.t"/><div v-if="r.t_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.t_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
+          <div class="cell b"><WordText :parts="r.b_parts" :text="r.b"/><div v-if="r.b_images?.length" class="aligned-imgs"><img v-for="(u,ii) in r.b_images" :key="ii" :src="assetUrl(u)" loading="lazy"/></div><small v-if="r.note">{{r.note}}</small></div>
          </div>
          <div v-else-if="r.type==='sheet_row'" class="diff-row sheet-row" :class="[rowClass(r),{'wide-sheet':r.cols>=8}]">
           <div class="cell t" :data-row="r.row">

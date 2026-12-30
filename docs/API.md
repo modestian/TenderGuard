@@ -30,6 +30,11 @@
 
 风险的 `row_index` 是所属章节 `rows` 数组的下标，从 0 开始。表格固定单元格的 `location` 使用模板坐标。多处新增的汇总风险定位到首处新增，未提供下标的风险定位到章节。
 
+Word 已配对段落的 `t_parts` 和 `b_parts` 按原文顺序给出高亮片段。`kind` 为 `fixed`、`fill`、`bad` 或 `extra`，分别表示保留文字、填写、固定改动和待复核文字。片段只用于展示，风险分级以 `findings` 为准。一个段落可以同时包含填写值和固定改动。
+
+- `FIELD_VALUE_REVIEW` 表示填写值或边界需复核，按 `manual_review` 汇总。
+- `FORMAT_OR_LAYOUT_CHANGED` 保留首处 `row_index`，并在 `detail.changes[]` 返回各处的 `row_index`、原文摘要 `text`、属性键 `fields` 和中文名 `labels`。同一章节只计一项排版复核。历史报告可能缺少明细。
+
 ## 可选的页面报告
 
 提交 `trial=true` 后，`result.trial` 包含渲染摘要或失败原因。渲染成功时，响应包含 `trial_result`，其 `kind` 为 `visual`。
