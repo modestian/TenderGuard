@@ -27,6 +27,7 @@ const smartNotice=ref("");
 const trialEnabled=ref(false),trialResult=ref<any>(null),structureError=ref("");
 const recentJobs=ref<any[]>([]),recentLoading=ref(false);
 const historyOpen=ref(true),selectedJobIds=ref<string[]>([]),historyBusy=ref(false);
+const redetectOpen=ref(false),redetectJob=ref<any>(null),redetectTrial=ref(false);
 const allRecentSelected=computed(()=>recentJobs.value.length>0&&selectedJobIds.value.length===recentJobs.value.length);
 const smartDrag=ref<"tender"|"bid"|"">("");
 const alignedSections=computed(()=>((smartResult.value?.sections||[]) as any[]).filter(s=>s.status!=="extra"));
@@ -265,6 +266,66 @@ async function openRecent(job:any){
   smartError.value=typeof detail==="string"?detail:e.message||"加载最近检测结果失败";
  }finally{
   if(run===restoreRun)smartBusy.value=false;
+ }
+}
+function openRedetect(job:any){
+ if(smartBusy.value||historyBusy.value||!job?.job_id)return;
+ redetectJob.value=job;
+ redetectTrial.value=!!job.has_trial&&!!officeStatus.value?.available;
+ redetectOpen.value=true;
+}
+function openRedetectCurrent(){
+ if(!smartJobId.value)return;
+ const job=recentJobs.value.find((j:any)=>j.job_id===smartJobId.value)||{
+  job_id:smartJobId.value,tender_file:smartResult.value?.tender_file||"",
+  bid_file:smartResult.value?.bid_file||"",has_trial:!!(trialResult.value||smartResult.value?.trial)
+ };
+ openRedetect(job);
+}
+async function startRedetect(){
+ const job=redetectJob.value;
+ if(!job?.job_id||smartBusy.value)return;
+ const trial=!!redetectTrial.value&&!!officeStatus.value?.available;
+ redetectOpen.value=false;
+ const run=++detectRun;
+ restoreRun++;
+ smartBusy.value=true;smartNotice.value="";smartError.value="";clearReport();resetProgress("正在创建重新检测任务…");
+ trialEnabled.value=trial;
+ if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
+ try{
+  const {data}=await api.post(`/smart/jobs/${job.job_id}/redetect`,null,{params:{trial},timeout:30000});
+  const jobId=data?.job_id||"";
+  if(!jobId)throw new Error("后端未返回新任务编号");
+  if(run!==detectRun){
+   api.post(`/smart/jobs/${jobId}/cancel`,null,{timeout:5000}).catch(()=>{});
+   return;
+  }
+  smartJobId.value=jobId;setJobParam(jobId);startProgressPolling(jobId);
+  while(run===detectRun&&smartBusy.value){
+   await new Promise(resolve=>setTimeout(resolve,1000));
+   if(run!==detectRun||!smartBusy.value)return;
+   const {data:state}=await api.get(`/smart/jobs/${jobId}`,{timeout:5000});
+   if(state.status==="completed"){
+    stopProgressPolling();
+    const {data:rep}=await api.get(`/smart/report/${jobId}`,{timeout:30000});
+    if(run!==detectRun)return;
+    await applyJobResult(jobId,rep);
+    return;
+   }
+   if(state.status==="failed"){
+    stopProgressPolling();
+    clearReport();
+    smartError.value=state.error||"重新检测失败";
+    return;
+   }
+  }
+ }catch(e:any){
+  if(run!==detectRun)return;
+  const detail=e?.response?.data?.detail;
+  clearReport();
+  smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"重新检测失败");
+ }finally{
+  if(run===detectRun){stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;void loadRecentJobs();}
  }
 }
 function stopProgressPolling(){
@@ -673,7 +734,10 @@ function assetUrl(url:string){return url;}
        <time>{{formatTime(job.finished_at)}}</time>
       </span>
      </button>
-     <button type="button" class="history-del" :disabled="smartBusy||historyBusy" title="删除这条记录" @click="deleteRecentJob(job)">删除</button>
+     <div class="history-actions">
+      <button type="button" class="history-redetect" :disabled="smartBusy||historyBusy" title="复用该任务的原文件重新检测" @click="openRedetect(job)">重检</button>
+      <button type="button" class="history-del" :disabled="smartBusy||historyBusy" title="删除这条记录" @click="deleteRecentJob(job)">删除</button>
+     </div>
     </div>
    </div>
    <div class="history-foot">任务文件与报告保存在项目 temp/ 目录</div>
@@ -884,6 +948,7 @@ function assetUrl(url:string){return url;}
    <section class="view-page">
    <div class="risk-actions">
     <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
+    <el-button plain :disabled="smartBusy" @click="openRedetectCurrent">重新检测</el-button>
     <el-button plain @click="goView('compare')">返回{{isExcel?"工作表":"章节"}}对照</el-button>
     <el-button type="primary" plain @click="openSmartHtml">打开完整报告 ↗</el-button>
    </div>
@@ -1013,4 +1078,22 @@ function assetUrl(url:string){return url;}
   </main>
  </div>
 </div>
+<el-dialog v-model="redetectOpen" title="重新检测" width="min(520px, 92vw)" append-to-body>
+ <div class="redetect-dialog">
+  <p>将复用该次检测保存的原文件创建一条新的检测记录，不会覆盖原报告，原记录仍保留在检测历史中。</p>
+  <div class="redetect-files">
+   <div><span>招标模板</span><b :title="redetectJob?.tender_file">{{redetectJob?.tender_file||"—"}}</b></div>
+   <div><span>投标文件</span><b :title="redetectJob?.bid_file">{{redetectJob?.bid_file||"—"}}</b></div>
+  </div>
+  <div class="redetect-option">
+   <el-checkbox v-model="redetectTrial" :disabled="!officeStatus?.available">LibreOffice 页面对照（试运行）</el-checkbox>
+   <small v-if="officeStatus?.available">勾选后额外渲染页面，大文件或多分册可能需要较长时间。</small>
+   <small v-else>{{officeStatus?.message||"正在检查 LibreOffice 环境…"}}</small>
+  </div>
+ </div>
+ <template #footer>
+  <el-button @click="redetectOpen=false">取消</el-button>
+  <el-button type="primary" :disabled="smartBusy" @click="startRedetect">开始重新检测</el-button>
+ </template>
+</el-dialog>
 </template>

@@ -16,6 +16,7 @@
 | `POST /api/smart/jobs` | 创建任务 ID，用于后续轮询进度 |
 | `GET /api/smart/jobs/{job_id}` | 查询任务状态、阶段、进度、耗时与错误 |
 | `GET /api/smart/recent-jobs` | 查询最近完成的检测任务摘要，默认 10 条；查询前会清理超出 10 条的最早任务 |
+| `POST /api/smart/jobs/{job_id}/redetect` | 复用已完成任务保存的原文件创建新任务重新检测，可带 `?trial=true`；原任务保持不变 |
 | `DELETE /api/smart/jobs/{job_id}` | 删除指定任务的本地文件与报告；运行中的任务返回 409 |
 | `POST /api/smart/word-detect` | Word 智能检测。表单字段 `tender_file`、一个或多个 `bid_file`，可选 `trial=true`、`job_id` |
 | `POST /api/smart/excel-detect` | Excel 智能检测。表单字段 `tender_file`、`bid_file`，可选 `trial=true`、`job_id` |
@@ -24,6 +25,10 @@
 | `GET /api/smart/trial/asset/{job_id}/{which}/{filename}` | 页面对照中的页面图片资源 |
 | `GET /api/smart/page/{job_id}/{document}/{number}.png` | 页面对照页面图。`document` 0 为模板、1 起为投标分册，页码从 1 开始 |
 | `GET /api/tools/libreoffice/status` | 检测本机 LibreOffice 是否可用及路径 |
+
+## 重新检测已有任务
+
+`POST /api/smart/jobs/{job_id}/redetect` 仅接受状态为 `completed` 且原始上传文件仍存在的任务。后端将原文件复制到新的任务目录，返回 `{"job_id": 新任务ID, "status": "running"}`，之后按新任务 ID 查询进度和获取报告。可用查询参数 `trial=true` 指定本次是否启用 LibreOffice 页面对照；启用前会检查本机 LibreOffice 是否可用。运行中的任务、非完成任务、缺失原文件或格式无效的任务会返回 409/404/400。原任务目录不会被修改，但历史记录仍受最近 10 条自动清理规则约束。
 
 ## Word 对照行与风险定位
 

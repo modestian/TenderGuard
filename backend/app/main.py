@@ -1,5 +1,5 @@
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
@@ -334,6 +334,107 @@ def compare_documents(job_id, sources, filenames, trial):
     else:
         save_report(folder, original, render_html)
     return original, visual
+
+
+def resolve_job_sources(folder, state):
+    tender_name=state.get("tender_file") or ""
+    ext=Path(tender_name).suffix.lower()
+    if ext==".xlsx":
+        bid_names=[state.get("bid_file") or ""]
+        paths=[folder/"tender.xlsx",folder/"bid.xlsx"]
+    elif ext==".docx":
+        bid_names=list(state.get("bid_files") or [])
+        if not bid_names and state.get("bid_file"):
+            bid_names=[str(state["bid_file"])]
+        paths=[folder/"tender.docx"]+[folder/("bid.docx" if i==0 else f"bid_{i+1}.docx") for i in range(len(bid_names))]
+    else:
+        raise HTTPException(400,"任务文件类型无效，无法重新检测")
+    names=[tender_name,*bid_names]
+    if not tender_name or any(not name for name in names) or any(not path.is_file() for path in paths):
+        raise HTTPException(404,"原始文件不存在，无法重新检测")
+    return paths,names
+
+
+def run_redetect_job(job_id, source_paths, filenames, trial):
+    folder=JOBS/job_id
+    try:
+        check_cancelled(job_id)
+        paths=[]
+        for source in source_paths:
+            destination=folder/Path(source).name
+            shutil.copy2(source,destination)
+            paths.append(destination)
+        check_cancelled(job_id)
+        report_progress(job_id,2,"已载入原有文件，正在准备比对…","structure")
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0,str(ROOT))
+        result, visual=compare_documents(job_id,paths,filenames,trial)
+        finished=time.time()
+        summary=result["summary"]
+        initial=read_state(job_id)
+        write_state(job_id,{
+            "job_id":job_id,"status":"completed","stage":"done","progress":100,
+            "message":"智能比对完成","overall_status":result["status"],
+            "summary":summary,"critical":summary["critical"],"manual_review":summary["manual_review"],
+            "tender_file":filenames[0],"bid_file":"、".join(filenames[1:]),"bid_files":filenames[1:],
+            "started_at":initial.get("started_at",finished),"updated_at":finished,
+            "created_at":initial.get("created_at",finished),"finished_at":finished,
+            "redetect_of":initial.get("redetect_of",""),"trial":bool(trial)})
+    except JobCancelled:
+        CANCELLED.discard(job_id)
+        shutil.rmtree(folder,ignore_errors=True)
+    except Exception as exc:
+        finished=time.time()
+        try: initial=read_state(job_id)
+        except Exception: initial={}
+        write_state(job_id,{
+            "job_id":job_id,"status":"failed","stage":"failed","progress":100,
+            "message":"智能比对失败","error":str(exc) or "重新检测失败",
+            "tender_file":filenames[0],"bid_file":"、".join(filenames[1:]),"bid_files":filenames[1:],
+            "started_at":initial.get("started_at",finished),"updated_at":finished,"finished_at":finished,
+            "redetect_of":initial.get("redetect_of",""),"trial":bool(trial)})
+    finally:
+        CANCELLED.discard(job_id)
+        ACTIVE_JOBS.discard(job_id)
+
+
+@app.post("/api/smart/jobs/{job_id}/redetect")
+async def redetect_smart_job(job_id:str, background_tasks:BackgroundTasks, trial:bool=False):
+    validate_job_id(job_id)
+    folder=JOBS/job_id
+    if not folder.is_dir():
+        raise HTTPException(404,"任务不存在")
+    if job_id in ACTIVE_JOBS:
+        raise HTTPException(409,"任务正在检测，请等待完成或停止后再重新检测")
+    state_path=folder/"state.json"
+    if not state_path.is_file():
+        raise HTTPException(404,"任务状态不存在")
+    try:
+        state=json.loads(state_path.read_text(encoding="utf-8"))
+    except Exception:
+        raise HTTPException(404,"任务状态无法读取")
+    if state.get("status")!="completed":
+        raise HTTPException(409,"仅已完成的检测记录可以重新检测")
+    paths,names=resolve_job_sources(folder,state)
+    if trial:
+        status=libreoffice_status()
+        if not status.get("available"):
+            raise HTTPException(400,status.get("message") or "LibreOffice 不可用")
+    new_id=uuid.uuid4().hex[:12]
+    while (JOBS/new_id).exists():
+        new_id=uuid.uuid4().hex[:12]
+    new_folder=JOBS/new_id
+    new_folder.mkdir(parents=True,exist_ok=False)
+    started=time.time()
+    write_state(new_id,{
+        "job_id":new_id,"status":"running","stage":"queued","progress":1,
+        "message":"正在准备重新检测…","files":len(paths),
+        "tender_file":names[0],"bid_file":"、".join(names[1:]),"bid_files":names[1:],
+        "started_at":started,"updated_at":started,"created_at":started,
+        "redetect_of":job_id,"trial":bool(trial)})
+    ACTIVE_JOBS.add(new_id)
+    background_tasks.add_task(run_redetect_job,new_id,paths,names,bool(trial))
+    return {"job_id":new_id,"status":"running"}
 
 
 @app.get("/api/smart/page/{job_id}/{document}/{number}.png")
