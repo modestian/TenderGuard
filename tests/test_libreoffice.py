@@ -133,8 +133,14 @@ class TrialTests(unittest.TestCase):
         jobs = patch.object(main, "JOBS", self.root)
         jobs.start()
         self.addCleanup(jobs.stop)
+        auth_db = patch.object(main, "AUTH_DB", self.root / "auth.sqlite3")
+        auth_db.start()
+        self.addCleanup(auth_db.stop)
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
+        response = self.client.post("/api/auth/register", json={"username": "tester", "password": "secret1"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.tenant_id = response.json()["user"]["id"]
 
     def excel(self, extra=None):
         from openpyxl import Workbook
@@ -158,7 +164,7 @@ class TrialTests(unittest.TestCase):
         seen = []
 
         def convert(source, target):
-            state = main.read_state(job_id)
+            state = main.read_state(self.tenant_id, job_id)
             seen.append((state.get("stage"), state.get("progress"), state.get("message")))
             target.mkdir(exist_ok=True)
             path = target / (source.stem + ".pdf")

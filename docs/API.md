@@ -2,6 +2,8 @@
 
 本地后端默认地址为 `http://127.0.0.1:8000`，可打开 [OpenAPI 文档](http://127.0.0.1:8000/docs) 查看参数。前端使用相对路径 `/api`，开发时由 Vite 转发，部署时由 Nginx 转发。
 
+除 `/api/health`、`/api/tools/libreoffice/status` 和 `/api/auth/*` 外，其余接口均需先登录。登录成功后服务端通过 HttpOnly Cookie（`tender_session`，SameSite=Lax）维持会话；浏览器和 HTTP 客户端后续请求自动携带即可。未登录或会话失效返回 401。每个账号拥有独立的任务目录、历史记录、报告、图片和取消状态，不能访问其他账号的任务。
+
 ## 提交检测
 
 1. 需要轮询进度时，先调用 `POST /api/smart/jobs` 获取 `job_id`。也可以直接提交检测，由后端生成任务 ID。
@@ -12,10 +14,14 @@
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/health` | 服务健康检查 |
+| `GET /api/health` | 服务健康检查（无需登录） |
+| `GET /api/auth/me` | 查询当前登录状态与账号信息 |
+| `POST /api/auth/register` | 注册并登录，JSON 字段 `username`、`password`；账号不能重复（不区分大小写），重复返回 409，格式错误返回 400 |
+| `POST /api/auth/login` | 登录，JSON 字段 `username`、`password`；账号或密码错误返回 401 |
+| `POST /api/auth/logout` | 退出登录并清除会话 Cookie |
 | `POST /api/smart/jobs` | 创建任务 ID，用于后续轮询进度 |
 | `GET /api/smart/jobs/{job_id}` | 查询任务状态、阶段、进度、耗时与错误 |
-| `GET /api/smart/recent-jobs` | 查询最近检测任务摘要，默认最多 10 条已完成任务；检测中的任务优先显示且不占用 10 条名额。存在运行中任务时暂不清理最早记录，结束后查询会清理至最近 10 条 |
+| `GET /api/smart/recent-jobs` | 查询当前账号最近检测任务摘要，默认最多 10 条已完成任务；检测中的任务优先显示且不占用 10 条名额。存在运行中任务时暂不清理最早记录，结束后查询会清理至最近 10 条 |
 | `POST /api/smart/jobs/{job_id}/redetect` | 复用已完成任务保存的原文件创建新任务重新检测，可带 `?trial=true`；原任务保持不变 |
 | `DELETE /api/smart/jobs/{job_id}` | 删除指定任务的本地文件与报告；运行中的任务返回 409 |
 | `POST /api/smart/word-detect` | Word 智能检测。表单字段 `tender_file`、一个或多个 `bid_file`，可选 `trial=true`、`job_id` |
@@ -28,7 +34,7 @@
 
 ## 重新检测已有任务
 
-`POST /api/smart/jobs/{job_id}/redetect` 仅接受状态为 `completed` 且原始上传文件仍存在的任务。后端将原文件复制到新的任务目录，返回 `{"job_id": 新任务ID, "status": "running"}`，之后按新任务 ID 查询进度和获取报告。可用查询参数 `trial=true` 指定本次是否启用 LibreOffice 页面对照；启用前会检查本机 LibreOffice 是否可用。运行中的任务、非完成任务、缺失原文件或格式无效的任务会返回 409/404/400。原任务目录不会被修改；新任务运行期间暂缓清理最早历史，任务结束后按最近 10 条自动清理。
+`POST /api/smart/jobs/{job_id}/redetect` 仅接受当前账号下状态为 `completed` 且原始上传文件仍存在的任务。后端将原文件复制到新的任务目录，返回 `{"job_id": 新任务ID, "status": "running"}`，之后按新任务 ID 查询进度和获取报告。可用查询参数 `trial=true` 指定本次是否启用 LibreOffice 页面对照；启用前会检查本机 LibreOffice 是否可用。运行中的任务、非完成任务、缺失原文件或格式无效的任务会返回 409/404/400。原任务目录不会被修改；新任务运行期间暂缓清理最早历史，任务结束后按最近 10 条自动清理。
 
 ## Word 对照行与风险定位
 
@@ -49,5 +55,12 @@ Word 已配对段落的 `t_parts` 和 `b_parts` 按原文顺序给出高亮片�
 - Excel 的 `sections` 记录打印页配对，`findings` 记录页面差异和标注位置。
 
 Word 无法识别章节但成功渲染时，`result.status` 为 `unavailable`，仅支持手动浏览原页。
+
+## 账号与租户隔离
+
+- 账号格式：2-32 位字母、数字、中文、下划线、点或短横线；密码长度 6-128 位，后端使用 PBKDF2-SHA256 加盐哈希存储。
+- 每个账号的 `user.id`（12 位十六进制）即租户 ID，任务文件保存在 `temp/jobs/<租户ID>/<任务ID>/`（可通过 `TENDER_STORAGE_DIR` 修改根目录），账号与会话保存在 `temp/auth.sqlite3`。
+- 不同账号使用相同 `job_id` 也不会互相覆盖；查询、报告、资源、页面图、删除、取消、重新检测和补全任务均按当前登录账号校验归属。
+- 运行中任务、取消标记、最近历史清理与 10 条上限均按账号分别计算。
 
 [返回首页](../README.md) · [开发与测试](开发与测试.md)

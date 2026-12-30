@@ -13,6 +13,76 @@ function fileSize(bytes:number){
  return bytes<1048576?Math.ceil(bytes/1024)+" KB":(bytes/1048576).toFixed(1)+" MB";
 }
 const api=axios.create({baseURL:"/api"});
+const authChecking=ref(true),authUser=ref<{id:string;username:string}|null>(null);
+const authMode=ref<"login"|"register">("login"),authBusy=ref(false),authError=ref("");
+const authForm=reactive({username:"",password:"",confirm:""});
+const accountInitial=computed(()=>((authUser.value?.username||"?").trim()[0]||"?").toUpperCase());
+api.interceptors.response.use(response=>response,error=>{
+ const status=error?.response?.status,url=String(error?.config?.url||"");
+ if(status===401&&!url.startsWith("/auth/")){
+  resetAuthState();
+  authError.value="登录已失效，请重新登录";
+ }
+ return Promise.reject(error);
+});
+function switchAuthMode(mode:"login"|"register"){
+ if(authBusy.value||authMode.value===mode)return;
+ authMode.value=mode;authError.value="";
+}
+async function submitAuth(){
+ if(authBusy.value)return;
+ const username=authForm.username.trim();
+ if(!username||!authForm.password){authError.value="请输入账号和密码";return;}
+ if(authMode.value==="register"&&authForm.password!==authForm.confirm){authError.value="两次输入的密码不一致";return;}
+ authBusy.value=true;authError.value="";
+ try{
+  const {data}=await api.post(authMode.value==="register"?"/auth/register":"/auth/login",{username,password:authForm.password});
+  authUser.value=data.user;
+  authForm.password="";authForm.confirm="";
+  authChecking.value=false;
+  await enterApp();
+ }catch(e:any){
+  authError.value=e?.response?.data?.detail||(authMode.value==="register"?"注册失败，请稍后重试":"登录失败，请稍后重试");
+ }finally{authBusy.value=false;}
+}
+async function loadSession(){
+ try{
+  const {data}=await api.get("/auth/me",{timeout:5000});
+  authUser.value=data?.authenticated?data.user:null;
+ }catch{authUser.value=null;}
+ finally{
+  authChecking.value=false;
+  if(authUser.value)void enterApp();
+ }
+}
+async function enterApp(){
+ loadOfficeStatus();
+ await loadRecentJobs();
+ await restoreJobFromUrl();
+}
+async function logout(){
+ if(smartBusy.value){
+  try{
+   await ElMessageBox.confirm("退出后当前检测会在服务器继续运行，可重新登录该账号查看历史和进度。","退出登录",{confirmButtonText:"退出登录",cancelButtonText:"取消",type:"warning"});
+  }catch{return;}
+ }
+ try{await api.post("/auth/logout");}catch{}
+ resetAuthState();
+ authForm.password="";authForm.confirm="";authError.value="";
+}
+function resetAuthState(){
+ restoreRun++;reportRun++;
+ stopProgressPolling();
+ smartBusy.value=false;reportBusy.value=false;detectJobId.value="";
+ resetProgress();
+ clearReport();
+ recentJobs.value=[];selectedJobIds.value=[];historyBusy.value=false;
+ smartTender.value=null;smartBids.value=[];smartNotice.value="";
+ officeStatus.value=null;trialEnabled.value=false;
+ activeAlignedId.value="";activeView.value="home";
+ authMode.value="login";authForm.confirm="";
+ authUser.value=null;authChecking.value=false;
+}
 
 const smartTender=ref<File|null>(null),smartBids=ref<File[]>([]);
 const smartBid=computed(()=>smartBids.value[0]||null);
@@ -894,9 +964,7 @@ onMounted(()=>{
  window.addEventListener("beforeunload",onBeforeUnload);
  window.history.replaceState({...window.history.state,view:activeView.value},"");
  window.history.pushState({view:activeView.value,internal:true},"");
- loadOfficeStatus();
- void loadRecentJobs();
- void restoreJobFromUrl();
+ void loadSession();
 });
 onUnmounted(()=>{
  window.removeEventListener("popstate",onPopState);
@@ -926,7 +994,32 @@ function assetUrl(url:string){return url;}
 </script>
 
 <template>
-<div class="shell">
+<div v-if="authChecking" class="auth-page">
+ <div class="auth-card auth-loading">正在验证登录状态…</div>
+</div>
+<div v-else-if="!authUser" class="auth-page">
+ <form class="auth-card" @submit.prevent="submitAuth">
+  <div class="auth-brand">
+   <svg width="34" height="36" viewBox="0 0 32 34" fill="none" aria-hidden="true">
+    <path d="M1 6 16 0l15 6v9c0 9-7 15-15 19C8 30 1 24 1 15Z" fill="#2056c7"/>
+    <path d="M1 6 16 0l15 6-15 6Z" fill="#528cf4"/>
+    <path d="m8 16 6 6 10-11" stroke="white" stroke-width="3.2"/>
+   </svg>
+   <div><b>投标文件完整性检测</b><small>登录后仅可查看当前账号的检测历史与任务文件</small></div>
+  </div>
+  <div class="auth-tabs" role="tablist">
+   <button type="button" role="tab" :aria-selected="authMode==='login'" :class="{active:authMode==='login'}" :disabled="authBusy" @click="switchAuthMode('login')">登录</button>
+   <button type="button" role="tab" :aria-selected="authMode==='register'" :class="{active:authMode==='register'}" :disabled="authBusy" @click="switchAuthMode('register')">注册新账号</button>
+  </div>
+  <label class="auth-field"><span>账号</span><input v-model.trim="authForm.username" name="username" autocomplete="username" maxlength="32" placeholder="2-32 位，支持中文、字母、数字、下划线、点或短横线" :disabled="authBusy" autofocus></label>
+  <label class="auth-field"><span>密码</span><input v-model="authForm.password" type="password" name="password" :autocomplete="authMode==='register'?'new-password':'current-password'" maxlength="128" placeholder="6-128 位" :disabled="authBusy"></label>
+  <label v-if="authMode==='register'" class="auth-field"><span>确认密码</span><input v-model="authForm.confirm" type="password" name="confirm" autocomplete="new-password" maxlength="128" placeholder="再次输入密码" :disabled="authBusy"></label>
+  <p v-if="authError" class="auth-error" role="alert">{{authError}}</p>
+  <button type="submit" class="auth-submit" :disabled="authBusy">{{authBusy?"请稍候…":(authMode==="register"?"注册并登录":"登录")}}</button>
+  <p class="auth-note">账号用于区分各自的历史记录、上传文件和报告，请妥善保管密码。</p>
+ </form>
+</div>
+<div v-else class="shell">
  <header class="topbar">
   <div class="topbar-inner">
    <div class="brand">
@@ -945,7 +1038,8 @@ function assetUrl(url:string){return url;}
    </nav>
    <div class="topbar-actions">
     <button type="button" class="history-toggle" :class="{active:historyOpen}" :aria-expanded="historyOpen" aria-controls="history-sidebar" @click="historyOpen=!historyOpen">历史记录<span>{{recentJobs.length}}</span></button>
-    <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>本地工作台</span>
+    <span class="user-chip" :title="'当前账号：'+(authUser?.username||'')"><span class="user-avatar">{{accountInitial}}</span><span class="user-name">{{authUser?.username}}</span></span>
+    <button type="button" class="logout-toggle" @click="logout">退出</button>
     <el-popover placement="bottom-end" :width="360" trigger="click" popper-class="guide-popover">
      <template #reference>
       <button type="button" class="help-toggle" aria-label="操作指导" title="操作指导">?</button>
@@ -993,7 +1087,7 @@ function assetUrl(url:string){return url;}
      </div>
     </div>
    </div>
-   <div class="history-foot">任务文件与报告保存在项目 temp/ 目录</div>
+   <div class="history-foot">任务文件与报告按账号隔离保存在服务器 temp/ 目录</div>
   </aside>
   <main>
   <el-alert v-if="smartResult?.trial?.error&&activeView!=='home'" type="warning" :closable="false" :title="'页面对照失败，已保留结构检测。'+smartResult.trial.error"/>

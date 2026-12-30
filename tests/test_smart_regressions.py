@@ -429,7 +429,8 @@ class VolumeApiTests(unittest.TestCase):
         first = document('商务.docx', [0], 'red')
         second = document('技术.docx', [1], 'blue')
         endpoint = '/api/smart/word-detect'
-        with tempfile.TemporaryDirectory() as tmp, patch.object(main, 'JOBS', Path(tmp)), TestClient(main.app) as client:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(main, 'JOBS', Path(tmp) / 'jobs'), patch.object(main, 'AUTH_DB', Path(tmp) / 'auth.sqlite3'), TestClient(main.app) as client:
+            self.assertEqual(client.post('/api/auth/register', json={'username': 'tester', 'password': 'secret1'}).status_code, 200)
             self.assertEqual(client.post(endpoint, files=[template, first, first]).status_code, 400)
             single = client.post(endpoint, files=[template, first])
             self.assertEqual(single.status_code, 200, single.text[:250])

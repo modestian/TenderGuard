@@ -153,8 +153,11 @@ class SmartExcelApiTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from unittest.mock import patch
         jobs = cls.enterClassContext(TemporaryDirectory())
-        cls.enterClassContext(patch.object(cls.mod, "JOBS", Path(jobs)))
+        cls.enterClassContext(patch.object(cls.mod, "JOBS", Path(jobs) / "jobs"))
+        cls.enterClassContext(patch.object(cls.mod, "AUTH_DB", Path(jobs) / "auth.sqlite3"))
         cls.client = cls.enterClassContext(TestClient(cls.mod.app))
+        response = cls.client.post("/api/auth/register", json={"username": "tester", "password": "secret1"})
+        assert response.status_code == 200, response.text
 
     def upload(self, endpoint, tender, bid, tender_name="template.xlsx", bid_name="bid.xlsx"):
         mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

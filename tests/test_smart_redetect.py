@@ -23,15 +23,21 @@ class RedetectApiTests(unittest.TestCase):
         self.cancelled = patch.object(main, "CANCELLED", set())
         self.cancelled.start()
         self.addCleanup(self.cancelled.stop)
-        self.jobs = patch.object(main, "JOBS", self.root)
+        self.jobs = patch.object(main, "JOBS", self.root / "jobs")
         self.jobs.start()
         self.addCleanup(self.jobs.stop)
+        auth_db = patch.object(main, "AUTH_DB", self.root / "auth.sqlite3")
+        auth_db.start()
+        self.addCleanup(auth_db.stop)
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
+        response = self.client.post("/api/auth/register", json={"username": "tester", "password": "secret1"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.tenant_id = response.json()["user"]["id"]
 
     def make_job(self, job_id, kind="docx", status="completed", trial=False):
-        folder = self.root / job_id
-        folder.mkdir()
+        folder = self.root / "jobs" / self.tenant_id / job_id
+        folder.mkdir(parents=True)
         now = time.time()
         if kind == "docx":
             (folder / "tender.docx").write_bytes(b"tender-source")
@@ -74,9 +80,10 @@ class RedetectApiTests(unittest.TestCase):
         return folder
 
     def fake_compare(self, captured):
-        def compare(job_id, sources, filenames, trial):
-            folder = self.root / job_id
+        def compare(tenant_id, job_id, sources, filenames, trial):
+            folder = self.root / "jobs" / tenant_id / job_id
             captured.append({
+                "tenant_id": tenant_id,
                 "job_id": job_id,
                 "sources": [Path(p).name for p in sources],
                 "source_bytes": [Path(p).read_bytes() for p in sources],
@@ -117,7 +124,7 @@ class RedetectApiTests(unittest.TestCase):
         self.assertEqual(job["source_bytes"], [b"tender-source", b"bid-one", b"bid-two"])
         self.assertEqual(job["filenames"], ["模板.docx", "商务.docx", "技术.docx"])
         self.assertTrue(job["trial"])
-        folder = self.root / new_id
+        folder = self.root / "jobs" / self.tenant_id / new_id
         self.assertTrue((folder / "tender.docx").is_file())
         self.assertTrue((folder / "bid.docx").is_file())
         self.assertTrue((folder / "bid_2.docx").is_file())
@@ -145,7 +152,7 @@ class RedetectApiTests(unittest.TestCase):
         self.assertEqual(job["source_bytes"], [b"tender-book", b"bid-book"])
         self.assertEqual(job["filenames"], ["模板.xlsx", "报价.xlsx"])
         self.assertFalse(job["trial"])
-        state = json.loads((self.root / job["job_id"] / "state.json").read_text(encoding="utf-8"))
+        state = json.loads((self.root / "jobs" / self.tenant_id / job["job_id"] / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["bid_file"], "报价.xlsx")
         self.assertEqual(state["redetect_of"], "bbbbbbbbbbbb")
 
@@ -165,7 +172,7 @@ class RedetectApiTests(unittest.TestCase):
         self.make_job("dddddddddddd", status="running")
         self.assertEqual(self.client.post("/api/smart/jobs/dddddddddddd/redetect").status_code, 409)
         self.make_job("eeeeeeeeeeee", status="completed")
-        with patch.object(main, "ACTIVE_JOBS", {"eeeeeeeeeeee"}):
+        with patch.object(main, "ACTIVE_JOBS", {(self.tenant_id, "eeeeeeeeeeee")}):
             self.assertEqual(self.client.post("/api/smart/jobs/eeeeeeeeeeee/redetect").status_code, 409)
         self.make_job("ffffffffffff", status="completed")
         with patch.object(main, "libreoffice_status", return_value={"available": False, "message": "没有 LibreOffice"}):
@@ -189,12 +196,12 @@ class RedetectApiTests(unittest.TestCase):
             response = self.client.post("/api/smart/jobs/abcdefabcdef/redetect")
         self.assertEqual(response.status_code, 200)
         new_id = response.json()["job_id"]
-        state = json.loads((self.root / new_id / "state.json").read_text(encoding="utf-8"))
+        state = json.loads((self.root / "jobs" / self.tenant_id / new_id / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["status"], "failed")
         self.assertEqual(state["error"], "模拟比对失败")
         self.assertEqual(state["redetect_of"], "abcdefabcdef")
         self.assertTrue((source / "smart_report.json").is_file())
-        self.assertNotIn(new_id, main.ACTIVE_JOBS)
+        self.assertNotIn((self.tenant_id, new_id), main.ACTIVE_JOBS)
 
     def test_redetect_excel_end_to_end(self):
         from openpyxl import Workbook
@@ -215,7 +222,7 @@ class RedetectApiTests(unittest.TestCase):
         new_id = response.json()["job_id"]
         job = self.client.get(f"/api/smart/jobs/{new_id}").json()
         self.assertEqual(job["status"], "completed")
-        state = json.loads((self.root / new_id / "state.json").read_text(encoding="utf-8"))
+        state = json.loads((self.root / "jobs" / self.tenant_id / new_id / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["redetect_of"], source_id)
         self.assertEqual(state["tender_file"], "tender_file.xlsx")
         report = self.client.get(f"/api/smart/report/{new_id}").json()
@@ -223,7 +230,7 @@ class RedetectApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/smart/report/{new_id}/html").status_code, 200)
         recent = self.client.get("/api/smart/recent-jobs").json()["items"]
         self.assertEqual(recent[0]["job_id"], new_id)
-        self.assertTrue((self.root / source_id / "smart_report.json").is_file())
+        self.assertTrue((self.root / "jobs" / self.tenant_id / source_id / "smart_report.json").is_file())
 
 
 if __name__ == "__main__":

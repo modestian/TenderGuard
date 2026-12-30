@@ -14,7 +14,8 @@
 | --- | --- |
 | `smart_word_compare.py` | `analyze_volumes` 负责 Word 分册比对，`analyze_pair` 保留单文件入口 |
 | `smart_excel_compare.py` | `analyze_excel_pair` 负责工作簿和单元格比对 |
-| `backend/app/main.py` | FastAPI 上传校验、检测调用、报告与图片接口 |
+| `backend/app/main.py` | FastAPI 上传校验、检测调用、报告与图片接口，按登录账号隔离任务 |
+| `backend/app/auth.py` | 账号注册登录、PBKDF2 密码哈希和 Cookie 会话 |
 | `frontend/src/App.vue`、`style.css` | Vue 3、TypeScript、Element Plus 上传、对照、风险清单 |
 | `frontend/vite.config.ts`、`deploy/` | 开发代理、Nginx 反向代理和服务部署 |
 
@@ -30,7 +31,8 @@
 
 - `材料/` 中的真实文件只读。优先用合成样例，真实案例验收使用脱敏副本，确认项目与标包对应。受控改动放在临时目录中，分别记录原样结果和改动后的预期差异。
 - 不提交真实标书、报价、签章、个人信息、上传文件、生成报告或浏览器缓存。日志和测试断言避免暴露原文。未经授权不向外部服务发送文档。
-- 项目根目录 `temp/` 保存运行数据（默认任务目录 `temp/jobs/`，已忽略提交；可用 `TENDER_STORAGE_DIR` 覆盖），只保留最近 10 条历史任务（运行中的任务除外），超出后自动清理最早记录。测试尽量使用独立临时目录，不清理用户任务。部署到服务器时，准确说明文件在后端处理及保存的位置。
+- 项目根目录 `temp/` 保存运行数据（默认按账号隔离保存任务目录 `temp/jobs/<账号ID>/<任务ID>/`，账号数据库 `temp/auth.sqlite3`，均已忽略提交；可用 `TENDER_STORAGE_DIR` 覆盖）。每个账号只保留最近 10 条已完成历史任务（运行中的任务除外），超出后自动清理最早记录。`temp/jobs/` 根目录下旧版本遗留任务目录不要自动删除。
+- `/api/smart/*` 接口均需要登录会话（Cookie `tender_session`），所有任务读写、取消、删除、重检、报告与图片访问必须基于当前登录账号的 `user.id` 隔离，不得仅凭 `job_id` 全局访问。测试尽量使用独立临时目录并自行注册测试账号，不清理用户任务。部署到服务器时，准确说明文件在后端处理、按账号保存的位置以及登录账号机制。
 
 ## 开发与验证
 

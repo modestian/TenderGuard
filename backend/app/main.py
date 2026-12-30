@@ -1,16 +1,20 @@
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 from typing import List
+from pydantic import BaseModel
 import json, uuid, shutil, sys, time, re, mimetypes, os
+from . import auth
 from .libreoffice import LibreOfficeError, libreoffice_status, render_pdf
 
 ROOT=Path(__file__).resolve().parents[2]
 STORAGE=Path(os.getenv("TENDER_STORAGE_DIR") or (ROOT/"temp"))
 JOBS=STORAGE/"jobs"
 JOBS.mkdir(parents=True,exist_ok=True)
+AUTH_DB=STORAGE/"auth.sqlite3"
+SESSION_COOKIE_SECURE=os.getenv("TENDER_COOKIE_SECURE")=="1"
 MAX_JOBS=10
 app=FastAPI(title="Tender Integrity Workbench",version="13.0.0")
 app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173","http://127.0.0.1:5173"],allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
@@ -22,28 +26,53 @@ ACTIVE_JOBS=set()
 class JobCancelled(Exception):
     pass
 
-def check_cancelled(job_id):
-    if job_id in CANCELLED:
+class AuthPayload(BaseModel):
+    username:str
+    password:str
+
+def current_user(request:Request):
+    user=auth.get_session_user(AUTH_DB,request.cookies.get(auth.COOKIE_NAME))
+    if not user:
+        raise HTTPException(401,"请先登录")
+    return user
+
+def _set_session_cookie(response:Response,token:str):
+    response.set_cookie(auth.COOKIE_NAME,token,max_age=auth.SESSION_TTL,httponly=True,
+                        samesite="lax",secure=SESSION_COOKIE_SECURE,path="/")
+
+def job_key(tenant_id,job_id):
+    return (tenant_id,job_id)
+
+def job_dir(tenant_id,job_id):
+    return JOBS/tenant_id/job_id
+
+def tenant_jobs_root(tenant_id):
+    path=JOBS/tenant_id
+    path.mkdir(parents=True,exist_ok=True)
+    return path
+
+def check_cancelled(tenant_id,job_id):
+    if job_key(tenant_id,job_id) in CANCELLED:
         raise JobCancelled()
 
-def read_state(job_id):
-    p=JOBS/job_id/"state.json"
+def read_state(tenant_id,job_id):
+    p=job_dir(tenant_id,job_id)/"state.json"
     if not p.exists(): raise HTTPException(404,"任务不存在")
     return json.loads(p.read_text(encoding="utf-8"))
 
-def write_state(job_id,state):
-    p=JOBS/job_id/"state.json"
+def write_state(tenant_id,job_id,state):
+    p=job_dir(tenant_id,job_id)/"state.json"
     tmp=p.with_name("state.json.tmp")
     tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2),encoding="utf-8")
     tmp.replace(p)
 
 
-def report_progress(job_id,progress,message,stage):
+def report_progress(tenant_id,job_id,progress,message,stage):
     try:
-        state=read_state(job_id)
+        state=read_state(tenant_id,job_id)
         state.update(status="running",stage=stage,progress=max(0,min(99,int(round(progress)))),
                      message=message,updated_at=time.time())
-        write_state(job_id,state)
+        write_state(tenant_id,job_id,state)
     except Exception:
         pass
 
@@ -71,13 +100,49 @@ def health():
     return {"status":"ok","service":"tender-integrity-workbench","version":"13.0.0"}
 
 
+@app.get("/api/auth/me")
+def auth_me(request:Request):
+    user=auth.get_session_user(AUTH_DB,request.cookies.get(auth.COOKIE_NAME))
+    return {"authenticated":bool(user),"user":user}
+
+
+@app.post("/api/auth/register")
+def auth_register(payload:AuthPayload,response:Response):
+    try:
+        user=auth.register_user(AUTH_DB,payload.username,payload.password)
+    except auth.UsernameTaken as exc:
+        raise HTTPException(409,str(exc))
+    except auth.AuthError as exc:
+        raise HTTPException(400,str(exc))
+    token=auth.create_session(AUTH_DB,user["id"])
+    _set_session_cookie(response,token)
+    return {"authenticated":True,"user":user}
+
+
+@app.post("/api/auth/login")
+def auth_login(payload:AuthPayload,response:Response):
+    user=auth.authenticate_user(AUTH_DB,payload.username,payload.password)
+    if not user:
+        raise HTTPException(401,"账号或密码错误")
+    token=auth.create_session(AUTH_DB,user["id"])
+    _set_session_cookie(response,token)
+    return {"authenticated":True,"user":user}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request:Request,response:Response):
+    auth.delete_session(AUTH_DB,request.cookies.get(auth.COOKIE_NAME))
+    response.delete_cookie(auth.COOKIE_NAME,path="/")
+    return {"ok":True}
+
+
 def validate_job_id(job_id:str):
     if not re.fullmatch(r"[a-f0-9]{12}",job_id):
         raise HTTPException(400,"任务 ID 格式无效")
 
 
 @app.post("/api/smart/jobs")
-def create_smart_job():
+def create_smart_job(user:dict=Depends(current_user)):
     return {"job_id": uuid.uuid4().hex[:12]}
 
 
@@ -96,16 +161,17 @@ def _job_activity(state,folder):
     return 0.0
 
 
-def cleanup_extra_jobs():
+def cleanup_extra_jobs(tenant_id):
     removed=[]
-    if not JOBS.exists():
+    root=JOBS/tenant_id
+    if not root.exists():
         return removed
     completed=[]
     active_present=False
-    for folder in JOBS.iterdir():
+    for folder in root.iterdir():
         if not folder.is_dir():
             continue
-        if folder.name in ACTIVE_JOBS:
+        if job_key(tenant_id,folder.name) in ACTIVE_JOBS:
             active_present=True
             continue
         state={}
@@ -117,7 +183,7 @@ def cleanup_extra_jobs():
                 state={}
         if state.get("status")!="completed":
             shutil.rmtree(folder,ignore_errors=True)
-            CANCELLED.discard(folder.name)
+            CANCELLED.discard(job_key(tenant_id,folder.name))
             removed.append(folder.name)
             continue
         completed.append((_job_activity(state,folder),folder.name,folder))
@@ -126,7 +192,7 @@ def cleanup_extra_jobs():
         return removed
     for _activity,name,folder in completed[MAX_JOBS:]:
         shutil.rmtree(folder,ignore_errors=True)
-        CANCELLED.discard(name)
+        CANCELLED.discard(job_key(tenant_id,name))
         removed.append(name)
     return removed
 
@@ -134,67 +200,70 @@ def cleanup_extra_jobs():
 @app.on_event("startup")
 def on_startup():
     try:
-        cleanup_extra_jobs()
+        auth.init_db(AUTH_DB)
+        for tenant_id in auth.list_user_ids(AUTH_DB):
+            cleanup_extra_jobs(tenant_id)
     except Exception:
         pass
 
 @app.get("/api/smart/recent-jobs")
-def get_recent_jobs(limit:int=10):
+def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     limit=max(1,min(50,limit))
     try:
-        cleanup_extra_jobs()
+        cleanup_extra_jobs(tenant_id)
     except Exception:
         pass
     running_items=[]
     completed_items=[]
-    if JOBS.exists():
-        for folder in JOBS.iterdir():
-            if not folder.is_dir(): continue
-            state_path=folder/"state.json"
-            if not state_path.is_file(): continue
-            try:
-                state=json.loads(state_path.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            status=state.get("status")
-            if status in ("running","queued"):
-                if folder.name not in ACTIVE_JOBS: continue
-                activity=_job_activity(state,folder)
-                started=state.get("started_at") or state.get("created_at") or state.get("updated_at") or state_path.stat().st_mtime
-                bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
-                ext=Path(state.get("tender_file") or "").suffix.lower()
-                running_items.append((activity,{
-                    "job_id": state.get("job_id") or folder.name,
-                    "tender_file": state.get("tender_file") or "",
-                    "bid_file": state.get("bid_file") or "、".join(bid_files),
-                    "bid_files": bid_files,
-                    "status": "running",
-                    "summary": {},
-                    "progress": state.get("progress",0),
-                    "message": state.get("message") or "",
-                    "started_at": float(started),
-                    "finished_at": 0,
-                    "has_trial": (folder/"trial"/"smart_report.json").is_file(),
-                    "kind": "excel" if ext==".xlsx" else "docx",
-                }))
-                continue
-            if status!="completed" or not (folder/"smart_report.json").is_file():
-                continue
-            finished=state.get("finished_at") or state.get("updated_at") or state_path.stat().st_mtime
+    root=tenant_jobs_root(tenant_id)
+    for folder in root.iterdir():
+        if not folder.is_dir(): continue
+        state_path=folder/"state.json"
+        if not state_path.is_file(): continue
+        try:
+            state=json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        status=state.get("status")
+        if status in ("running","queued"):
+            if job_key(tenant_id,folder.name) not in ACTIVE_JOBS: continue
+            activity=_job_activity(state,folder)
+            started=state.get("started_at") or state.get("created_at") or state.get("updated_at") or state_path.stat().st_mtime
             bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
             ext=Path(state.get("tender_file") or "").suffix.lower()
-            completed_items.append((float(finished),{
+            running_items.append((activity,{
                 "job_id": state.get("job_id") or folder.name,
                 "tender_file": state.get("tender_file") or "",
                 "bid_file": state.get("bid_file") or "、".join(bid_files),
                 "bid_files": bid_files,
-                "status": state.get("overall_status") or "",
-                "summary": state.get("summary") or {},
-                "started_at": float(state.get("started_at") or finished),
-                "finished_at": float(finished),
+                "status": "running",
+                "summary": {},
+                "progress": state.get("progress",0),
+                "message": state.get("message") or "",
+                "started_at": float(started),
+                "finished_at": 0,
                 "has_trial": (folder/"trial"/"smart_report.json").is_file(),
                 "kind": "excel" if ext==".xlsx" else "docx",
             }))
+            continue
+        if status!="completed" or not (folder/"smart_report.json").is_file():
+            continue
+        finished=state.get("finished_at") or state.get("updated_at") or state_path.stat().st_mtime
+        bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
+        ext=Path(state.get("tender_file") or "").suffix.lower()
+        completed_items.append((float(finished),{
+            "job_id": state.get("job_id") or folder.name,
+            "tender_file": state.get("tender_file") or "",
+            "bid_file": state.get("bid_file") or "、".join(bid_files),
+            "bid_files": bid_files,
+            "status": state.get("overall_status") or "",
+            "summary": state.get("summary") or {},
+            "started_at": float(state.get("started_at") or finished),
+            "finished_at": float(finished),
+            "has_trial": (folder/"trial"/"smart_report.json").is_file(),
+            "kind": "excel" if ext==".xlsx" else "docx",
+        }))
     running_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
     completed_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
     items=[item for _activity,item in running_items]+[item for _finished,item in completed_items[:limit]]
@@ -202,22 +271,28 @@ def get_recent_jobs(limit:int=10):
 
 
 @app.delete("/api/smart/jobs/{job_id}")
-def delete_smart_job(job_id:str):
+def delete_smart_job(job_id:str,user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     validate_job_id(job_id)
-    folder=JOBS/job_id
+    folder=job_dir(tenant_id,job_id)
     if not folder.is_dir():
         raise HTTPException(404,"任务不存在")
-    if job_id in ACTIVE_JOBS:
+    key=job_key(tenant_id,job_id)
+    if key in ACTIVE_JOBS:
         raise HTTPException(409,"任务正在检测，请先停止检测")
-    CANCELLED.discard(job_id)
+    CANCELLED.discard(key)
     shutil.rmtree(folder,ignore_errors=True)
     return {"ok":True}
 
 
 @app.post("/api/smart/jobs/{job_id}/cancel")
-def cancel_smart_job(job_id:str):
+def cancel_smart_job(job_id:str,user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     validate_job_id(job_id)
-    state_path=JOBS/job_id/"state.json"
+    folder=job_dir(tenant_id,job_id)
+    if not folder.is_dir():
+        raise HTTPException(404,"任务不存在")
+    state_path=folder/"state.json"
     if state_path.is_file():
         try:
             state=json.loads(state_path.read_text(encoding="utf-8"))
@@ -225,20 +300,21 @@ def cancel_smart_job(job_id:str):
             state={}
         if state.get("status") in ("completed","failed"):
             return {"ok":False,"status":state.get("status")}
-    CANCELLED.add(job_id)
+    CANCELLED.add(job_key(tenant_id,job_id))
     if state_path.is_file():
         try:
             state=json.loads(state_path.read_text(encoding="utf-8"))
             state.update(cancel_requested=True,updated_at=time.time())
-            write_state(job_id,state)
+            write_state(tenant_id,job_id,state)
         except Exception:
             pass
     return {"ok":True}
 
 @app.get("/api/smart/jobs/{job_id}")
-def get_smart_job(job_id:str):
+def get_smart_job(job_id:str,user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     validate_job_id(job_id)
-    state=read_state(job_id)
+    state=read_state(tenant_id,job_id)
     started=state.get("started_at") or state.get("created_at") or time.time()
     finished=state.get("finished_at")
     end=finished if finished and state.get("status") in ("completed","failed") else time.time()
@@ -283,9 +359,9 @@ def render_report_document(result):
     return render_html(result)
 
 
-def compare_documents(job_id, sources, filenames, trial):
-    folder = JOBS/job_id
-    check_cancelled(job_id)
+def compare_documents(tenant_id, job_id, sources, filenames, trial):
+    folder = job_dir(tenant_id, job_id)
+    check_cancelled(tenant_id, job_id)
     word = sources[0].suffix == ".docx"
     if word:
         from smart_word_compare import analyze_volumes, render_html
@@ -296,11 +372,11 @@ def compare_documents(job_id, sources, filenames, trial):
     structure_start, structure_end = 10, (28 if trial else 98)
 
     def structure_progress(fraction, message):
-        check_cancelled(job_id)
+        check_cancelled(tenant_id, job_id)
         fraction = max(0.0, min(1.0, fraction))
-        report_progress(job_id, structure_start + (structure_end-structure_start)*fraction, message, "structure")
+        report_progress(tenant_id, job_id, structure_start + (structure_end-structure_start)*fraction, message, "structure")
 
-    report_progress(job_id, structure_start, "正在解析并比对原始文件…", "structure")
+    report_progress(tenant_id, job_id, structure_start, "正在解析并比对原始文件…", "structure")
     try:
         if word:
             original = analyze_volumes(sources[0], sources[1:], *assets, filenames[1:], progress=structure_progress)
@@ -308,7 +384,7 @@ def compare_documents(job_id, sources, filenames, trial):
             original = analyze_excel_pair(*sources, *assets, progress=structure_progress)
             original["bid_file"] = filenames[1]
         original["tender_file"] = filenames[0]
-        check_cancelled(job_id)
+        check_cancelled(tenant_id, job_id)
     except ValueError as exc:
         if not trial or not word:
             raise
@@ -320,32 +396,32 @@ def compare_documents(job_id, sources, filenames, trial):
         target = folder/"trial"
         try:
             from . import page_compare
-            check_cancelled(job_id)
+            check_cancelled(tenant_id, job_id)
             paths = []
             total = len(sources)
             for index, (source, name) in enumerate(zip(sources, filenames), 1):
-                check_cancelled(job_id)
-                report_progress(job_id, 28 + 40*(index-1)/total,
+                check_cancelled(tenant_id, job_id)
+                report_progress(tenant_id, job_id, 28 + 40*(index-1)/total,
                                 f"正在调用 LibreOffice 渲染第 {index}/{total} 份文件：{name}（大文件可能较慢，请保持页面和后端运行）", "render")
                 try:
                     paths.append(render_pdf(source, target))
                 except LibreOfficeError as exc:
                     raise ValueError(f"{name} 渲染失败：{exc}") from exc
-                check_cancelled(job_id)
-                report_progress(job_id, 28 + 40*index/total,
+                check_cancelled(tenant_id, job_id)
+                report_progress(tenant_id, job_id, 28 + 40*index/total,
                                 f"已完成 LibreOffice 渲染（{index}/{total}）", "render")
 
             def page_progress(fraction, message):
-                check_cancelled(job_id)
+                check_cancelled(tenant_id, job_id)
                 fraction = max(0.0, min(1.0, fraction))
-                report_progress(job_id, 68 + 30*fraction, message, "compare")
+                report_progress(tenant_id, job_id, 68 + 30*fraction, message, "compare")
 
             if word:
                 from . import word_preview
                 report = word_preview.build_preview(paths, filenames, f"/api/smart/page/{job_id}", original, page_progress)
                 save_report(target, report, word_preview.render_html)
             else:
-                report_progress(job_id, 68, "开始页面配对与差异标注…", "compare")
+                report_progress(tenant_id, job_id, 68, "开始页面配对与差异标注…", "compare")
                 report = page_compare.compare_pages(paths, filenames, f"/api/smart/page/{job_id}", progress=page_progress)
                 save_report(target, report, page_compare.render_html)
             visual = report
@@ -356,8 +432,8 @@ def compare_documents(job_id, sources, filenames, trial):
             if "error" in original:
                 raise ValueError(f"结构检测失败：{original['error']}。页面对照失败：{exc}") from exc
             original["trial"] = {"mode":"visual", "error":str(exc) or "页面对照失败"}
-    check_cancelled(job_id)
-    report_progress(job_id, 98, "正在生成检测报告…", "report")
+    check_cancelled(tenant_id, job_id)
+    report_progress(tenant_id, job_id, 98, "正在生成检测报告…", "report")
     if "error" in original:
         from html import escape
         def render_unavailable(result):
@@ -387,24 +463,25 @@ def resolve_job_sources(folder, state):
     return paths,names
 
 
-def run_redetect_job(job_id, source_paths, filenames, trial):
-    folder=JOBS/job_id
+def run_redetect_job(tenant_id, job_id, source_paths, filenames, trial):
+    folder=job_dir(tenant_id,job_id)
+    key=job_key(tenant_id,job_id)
     try:
-        check_cancelled(job_id)
+        check_cancelled(tenant_id,job_id)
         paths=[]
         for source in source_paths:
             destination=folder/Path(source).name
             shutil.copy2(source,destination)
             paths.append(destination)
-        check_cancelled(job_id)
-        report_progress(job_id,2,"已载入原有文件，正在准备比对…","structure")
+        check_cancelled(tenant_id,job_id)
+        report_progress(tenant_id,job_id,2,"已载入原有文件，正在准备比对…","structure")
         if str(ROOT) not in sys.path:
             sys.path.insert(0,str(ROOT))
-        result, visual=compare_documents(job_id,paths,filenames,trial)
+        result, visual=compare_documents(tenant_id,job_id,paths,filenames,trial)
         finished=time.time()
         summary=result["summary"]
-        initial=read_state(job_id)
-        write_state(job_id,{
+        initial=read_state(tenant_id,job_id)
+        write_state(tenant_id,job_id,{
             "job_id":job_id,"status":"completed","stage":"done","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
             "summary":summary,"critical":summary["critical"],"manual_review":summary["manual_review"],
@@ -413,30 +490,31 @@ def run_redetect_job(job_id, source_paths, filenames, trial):
             "created_at":initial.get("created_at",finished),"finished_at":finished,
             "redetect_of":initial.get("redetect_of",""),"trial":bool(trial)})
     except JobCancelled:
-        CANCELLED.discard(job_id)
+        CANCELLED.discard(key)
         shutil.rmtree(folder,ignore_errors=True)
     except Exception as exc:
         finished=time.time()
-        try: initial=read_state(job_id)
+        try: initial=read_state(tenant_id,job_id)
         except Exception: initial={}
-        write_state(job_id,{
+        write_state(tenant_id,job_id,{
             "job_id":job_id,"status":"failed","stage":"failed","progress":100,
             "message":"智能比对失败","error":str(exc) or "重新检测失败",
             "tender_file":filenames[0],"bid_file":"、".join(filenames[1:]),"bid_files":filenames[1:],
             "started_at":initial.get("started_at",finished),"updated_at":finished,"finished_at":finished,
             "redetect_of":initial.get("redetect_of",""),"trial":bool(trial)})
     finally:
-        CANCELLED.discard(job_id)
-        ACTIVE_JOBS.discard(job_id)
+        CANCELLED.discard(key)
+        ACTIVE_JOBS.discard(key)
 
 
 @app.post("/api/smart/jobs/{job_id}/redetect")
-async def redetect_smart_job(job_id:str, background_tasks:BackgroundTasks, trial:bool=False):
+async def redetect_smart_job(job_id:str, background_tasks:BackgroundTasks, trial:bool=False, user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     validate_job_id(job_id)
-    folder=JOBS/job_id
+    folder=job_dir(tenant_id,job_id)
     if not folder.is_dir():
         raise HTTPException(404,"任务不存在")
-    if job_id in ACTIVE_JOBS:
+    if job_key(tenant_id,job_id) in ACTIVE_JOBS:
         raise HTTPException(409,"任务正在检测，请等待完成或停止后再重新检测")
     state_path=folder/"state.json"
     if not state_path.is_file():
@@ -452,30 +530,32 @@ async def redetect_smart_job(job_id:str, background_tasks:BackgroundTasks, trial
         status=libreoffice_status()
         if not status.get("available"):
             raise HTTPException(400,status.get("message") or "LibreOffice 不可用")
+    root=tenant_jobs_root(tenant_id)
     new_id=uuid.uuid4().hex[:12]
-    while (JOBS/new_id).exists():
+    while (root/new_id).exists():
         new_id=uuid.uuid4().hex[:12]
-    new_folder=JOBS/new_id
+    new_folder=root/new_id
     new_folder.mkdir(parents=True,exist_ok=False)
     started=time.time()
-    write_state(new_id,{
+    write_state(tenant_id,new_id,{
         "job_id":new_id,"status":"running","stage":"queued","progress":1,
         "message":"正在准备重新检测…","files":len(paths),
         "tender_file":names[0],"bid_file":"、".join(names[1:]),"bid_files":names[1:],
         "started_at":started,"updated_at":started,"created_at":started,
         "redetect_of":job_id,"trial":bool(trial)})
-    ACTIVE_JOBS.add(new_id)
-    background_tasks.add_task(run_redetect_job,new_id,paths,names,bool(trial))
+    ACTIVE_JOBS.add(job_key(tenant_id,new_id))
+    background_tasks.add_task(run_redetect_job,tenant_id,new_id,paths,names,bool(trial))
     return {"job_id":new_id,"status":"running"}
 
 
 @app.get("/api/smart/page/{job_id}/{document}/{number}.png")
-def get_page(job_id:str, document:int, number:int):
+def get_page(job_id:str, document:int, number:int, user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     validate_job_id(job_id)
     if document < 0 or number < 1:
         raise HTTPException(404,"页面不存在")
     stem = "tender" if document == 0 else "bid" if document == 1 else f"bid_{document}"
-    path = JOBS/job_id/"trial"/f"{stem}.pdf"
+    path = job_dir(tenant_id,job_id)/"trial"/f"{stem}.pdf"
     if not path.is_file():
         raise HTTPException(404,"页面不存在")
     from .page_compare import page_png
@@ -487,7 +567,8 @@ def get_page(job_id:str, document:int, number:int):
 
 
 @app.post("/api/smart/word-detect")
-async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[UploadFile]=File(...), trial:bool=Form(False), job_id:str=Form("")):
+async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[UploadFile]=File(...), trial:bool=Form(False), job_id:str=Form(""), user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     if Path(tender_file.filename or "").suffix.lower() != ".docx":
         raise HTTPException(400,"招标文件必须为 DOCX")
     if not bid_file or any(Path(f.filename or "").suffix.lower() != ".docx" for f in bid_file):
@@ -497,31 +578,32 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
         raise HTTPException(400,"投标分册存在同名文件，请重命名后再上传")
     job_id=job_id.strip() or uuid.uuid4().hex[:12]
     validate_job_id(job_id)
-    if job_id in CANCELLED:
-        CANCELLED.discard(job_id)
+    key=job_key(tenant_id,job_id)
+    if key in CANCELLED:
+        CANCELLED.discard(key)
         raise HTTPException(409,"检测已停止")
-    folder=JOBS/job_id
+    folder=job_dir(tenant_id,job_id)
     if folder.exists():
         raise HTTPException(409,"任务 ID 已存在，请重试")
     folder.mkdir(parents=True,exist_ok=False)
-    ACTIVE_JOBS.add(job_id)
+    ACTIVE_JOBS.add(key)
     started=time.time()
     try:
         tender_path=folder/"tender.docx"
         paths=[folder/("bid.docx" if i==0 else f"bid_{i+1}.docx") for i in range(len(names))]
-        write_state(job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
             "message":"正在上传文件…","files":1+len(paths),
             "tender_file":tender_file.filename,"bid_file":"、".join(names),"bid_files":names,
             "started_at":started,"updated_at":started,"created_at":started})
         await save_upload(tender_file,tender_path)
         for index,(upload,path) in enumerate(zip(bid_file,paths),1):
-            report_progress(job_id,4+6*index/len(paths),f"正在上传投标分册（{index}/{len(paths)}）…","uploading")
+            report_progress(tenant_id,job_id,4+6*index/len(paths),f"正在上传投标分册（{index}/{len(paths)}）…","uploading")
             await save_upload(upload,path)
-        check_cancelled(job_id)
+        check_cancelled(tenant_id,job_id)
         sys.path.insert(0,str(ROOT))
-        result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, *paths], [tender_file.filename, *names], trial)
+        result, visual = await run_in_threadpool(compare_documents, tenant_id, job_id, [tender_path, *paths], [tender_file.filename, *names], trial)
         finished=time.time()
-        write_state(job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
@@ -532,7 +614,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
     except JobCancelled:
-        CANCELLED.discard(job_id)
+        CANCELLED.discard(key)
         shutil.rmtree(folder,ignore_errors=True)
         raise HTTPException(409,"检测已停止")
     except HTTPException:
@@ -540,53 +622,55 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
         raise
     except ValueError as e:
         finished=time.time()
-        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
             "message":"智能比对失败","error":str(e),"started_at":started,
             "updated_at":finished,"finished_at":finished})
         raise HTTPException(400,str(e))
     except Exception as e:
         finished=time.time()
-        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
             "message":"智能比对失败","error":str(e),"started_at":started,
             "updated_at":finished,"finished_at":finished})
         raise HTTPException(500,f"智能比对失败：{e}")
     finally:
-        CANCELLED.discard(job_id)
-        ACTIVE_JOBS.discard(job_id)
+        CANCELLED.discard(key)
+        ACTIVE_JOBS.discard(key)
 
 
 @app.post("/api/smart/excel-detect")
-async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...), trial:bool=Form(False), job_id:str=Form("")):
+async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFile=File(...), trial:bool=Form(False), job_id:str=Form(""), user:dict=Depends(current_user)):
+    tenant_id=user["id"]
     if Path(tender_file.filename or "").suffix.lower() != ".xlsx":
         raise HTTPException(400,"招标模板必须为 XLSX")
     if Path(bid_file.filename or "").suffix.lower() != ".xlsx":
         raise HTTPException(400,"我方投标文件必须为 XLSX")
     job_id=job_id.strip() or uuid.uuid4().hex[:12]
     validate_job_id(job_id)
-    if job_id in CANCELLED:
-        CANCELLED.discard(job_id)
+    key=job_key(tenant_id,job_id)
+    if key in CANCELLED:
+        CANCELLED.discard(key)
         raise HTTPException(409,"检测已停止")
-    folder=JOBS/job_id
+    folder=job_dir(tenant_id,job_id)
     if folder.exists():
         raise HTTPException(409,"任务 ID 已存在，请重试")
     folder.mkdir(parents=True,exist_ok=False)
-    ACTIVE_JOBS.add(job_id)
+    ACTIVE_JOBS.add(key)
     started=time.time()
     try:
         tender_path=folder/"tender.xlsx"
         bid_path=folder/"bid.xlsx"
-        write_state(job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
             "message":"正在上传文件…","files":2,
             "tender_file":tender_file.filename,"bid_file":bid_file.filename,
             "started_at":started,"updated_at":started,"created_at":started})
         await save_upload(tender_file,tender_path)
-        report_progress(job_id,5,"正在上传投标工作簿…","uploading")
+        report_progress(tenant_id,job_id,5,"正在上传投标工作簿…","uploading")
         await save_upload(bid_file,bid_path)
-        check_cancelled(job_id)
+        check_cancelled(tenant_id,job_id)
         sys.path.insert(0,str(ROOT))
-        result, visual = await run_in_threadpool(compare_documents, job_id, [tender_path, bid_path], [tender_file.filename, bid_file.filename], trial)
+        result, visual = await run_in_threadpool(compare_documents, tenant_id, job_id, [tender_path, bid_path], [tender_file.filename, bid_file.filename], trial)
         finished=time.time()
-        write_state(job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
@@ -597,7 +681,7 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
     except JobCancelled:
-        CANCELLED.discard(job_id)
+        CANCELLED.discard(key)
         shutil.rmtree(folder,ignore_errors=True)
         raise HTTPException(409,"检测已停止")
     except HTTPException:
@@ -605,29 +689,29 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
         raise
     except ValueError as e:
         finished=time.time()
-        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
             "message":"智能比对失败","error":str(e),"started_at":started,
             "updated_at":finished,"finished_at":finished})
         raise HTTPException(400,str(e))
     except Exception as e:
         finished=time.time()
-        write_state(job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
+        write_state(tenant_id,job_id,{"job_id":job_id,"status":"failed","stage":"failed","progress":100,
             "message":"智能比对失败","error":str(e),"started_at":started,
             "updated_at":finished,"finished_at":finished})
         raise HTTPException(500,f"智能比对失败：{e}")
     finally:
-        CANCELLED.discard(job_id)
-        ACTIVE_JOBS.discard(job_id)
+        CANCELLED.discard(key)
+        ACTIVE_JOBS.discard(key)
 
 
 @app.get("/api/smart/asset/{job_id}/{which}/{filename}")
-def get_smart_asset(job_id:str,which:str,filename:str):
-    return asset_response(job_id, which, filename, JOBS/job_id)
+def get_smart_asset(job_id:str,which:str,filename:str,user:dict=Depends(current_user)):
+    return asset_response(job_id, which, filename, job_dir(user["id"],job_id))
 
 
 @app.get("/api/smart/trial/asset/{job_id}/{which}/{filename}")
-def get_trial_asset(job_id:str,which:str,filename:str):
-    return asset_response(job_id, which, filename, JOBS/job_id/"trial")
+def get_trial_asset(job_id:str,which:str,filename:str,user:dict=Depends(current_user)):
+    return asset_response(job_id, which, filename, job_dir(user["id"],job_id)/"trial")
 
 
 def asset_response(job_id, which, filename, folder):
@@ -643,17 +727,17 @@ def asset_response(job_id, which, filename, folder):
 
 
 @app.get("/api/smart/report/{job_id}")
-def get_smart_report(job_id:str, trial:bool=False):
+def get_smart_report(job_id:str, trial:bool=False, user:dict=Depends(current_user)):
     validate_job_id(job_id)
-    p=JOBS/job_id/("trial" if trial else ".")/"smart_report.json"
+    p=job_dir(user["id"],job_id)/("trial" if trial else ".")/"smart_report.json"
     if not p.exists(): raise HTTPException(404,"智能比对报告不存在")
     return json.loads(p.read_text(encoding="utf-8"))
 
 
 @app.get("/api/smart/report/{job_id}/html")
-def get_smart_report_html(job_id:str, trial:bool=False):
+def get_smart_report_html(job_id:str, trial:bool=False, user:dict=Depends(current_user)):
     validate_job_id(job_id)
-    base=JOBS/job_id/("trial" if trial else ".")
+    base=job_dir(user["id"],job_id)/("trial" if trial else ".")
     report_path=base/"smart_report.json"
     html_path=base/"smart_report.html"
     if not report_path.exists() or not html_path.exists(): raise HTTPException(404,"智能比对报告不存在")
