@@ -78,7 +78,40 @@ function focusFormatRow(id:string,index:number){
 }
 type View="home"|"compare"|"risks"|"visual"
 const VIEWS:View[]=["home","compare","risks","visual"]
-let previousView:View="home",previousY=0
+let previousView:View="home";
+type ScrollPos={main?:number;side?:number};
+const savedScroll=reactive<Record<string,ScrollPos>>({});
+let scrollJobId="";
+function resetViewScroll(jobId=""){
+ for(const key of Object.keys(savedScroll))delete savedScroll[key];
+ scrollJobId=jobId;
+}
+function scrollTopOf(selector:string){return document.querySelector<HTMLElement>(selector)?.scrollTop||0;}
+function captureViewScroll(view:View=activeView.value){
+ if(view==="home")savedScroll.home={main:scrollTopOf(".view-scroll")};
+ else if(view==="compare")savedScroll.compare={main:scrollTopOf(".aligned-scroll"),side:scrollTopOf(".outline-list")};
+ else if(view==="risks")savedScroll.risks={main:scrollTopOf(".diff-main"),side:scrollTopOf(".risk-side")};
+}
+function restoreViewScroll(view:View){
+ if(view==="visual")return;
+ nextTick(()=>{
+  if(view==="home"){
+   const main=document.querySelector<HTMLElement>(".view-scroll");
+   if(main)main.scrollTop=savedScroll.home?.main||0;
+  }else if(view==="compare"){
+   const main=document.querySelector<HTMLElement>(".aligned-scroll");
+   if(main)main.scrollTop=savedScroll.compare?.main||0;
+   const side=document.querySelector<HTMLElement>(".outline-list");
+   if(side)side.scrollTop=savedScroll.compare?.side||0;
+   syncActiveAligned();
+  }else if(view==="risks"){
+   const main=document.querySelector<HTMLElement>(".diff-main");
+   if(main)main.scrollTop=savedScroll.risks?.main||0;
+   const side=document.querySelector<HTMLElement>(".risk-side");
+   if(side)side.scrollTop=savedScroll.risks?.side||0;
+  }
+ });
+}
 function isView(value:unknown):value is View{return typeof value==="string"&&VIEWS.includes(value as View);}
 function syncHistoryState(view:View=activeView.value){
  if(window.history.state&&typeof window.history.state==="object")window.history.replaceState({...window.history.state,view},"");
@@ -86,21 +119,12 @@ function syncHistoryState(view:View=activeView.value){
 function applyView(view:View,opts:{scroll?:boolean;record?:boolean}={}){
  if((view==="compare"||view==="risks")&&!smartResult.value)return false;
  if(view==="visual"&&!trialResult.value)return false;
- if(view==="visual"&&activeView.value!=="visual"){
-  previousView=activeView.value;
-  previousY=window.scrollY;
- }
+ if(view==="visual"&&activeView.value!=="visual")previousView=activeView.value;
+ if(view!==activeView.value)captureViewScroll(activeView.value);
  activeView.value=view;
  if(opts.record!==false)window.history.pushState({view,internal:true},"");
  syncHistoryState(view);
- if(opts.scroll!==false){
-  nextTick(()=>{
-   window.scrollTo({top:0,behavior:"smooth"});
-   if(view==="compare")syncActiveAligned();
-  });
- }else if(view==="compare"){
-  nextTick(syncActiveAligned);
- }
+ restoreViewScroll(view);
  return true;
 }
 function previewRisk(id:string,j:number){
@@ -108,25 +132,24 @@ function previewRisk(id:string,j:number){
  goView("visual")
 }
 function returnFromPreview(){
+ const target=previousView!=="visual"?previousView:"compare";
  if(window.history.state?.internal&&window.history.state?.view==="visual"){
   window.history.back();
+  window.setTimeout(()=>{
+   if(activeView.value==="visual")applyView(target,{record:false,scroll:false});
+  },160);
   return;
  }
- if(!applyView(previousView,{record:false,scroll:false}))return;
- nextTick(()=>window.scrollTo(0,previousY));
+ if(!applyView(target,{record:false,scroll:false}))return;
 }
 function onPopState(event:PopStateEvent){
  const view=event.state?.view;
  if(!isView(view))return;
  if(!applyView(view,{record:false,scroll:false}))return;
- nextTick(()=>{
-  if(view==="compare")syncActiveAligned();
-  if(view===previousView)window.scrollTo(0,previousY);
- });
 }
 function goView(view:View){
  if(view===activeView.value){
-  nextTick(()=>{window.scrollTo({top:0,behavior:"smooth"});if(view==="compare")syncActiveAligned();});
+  nextTick(()=>{if(view==="compare")syncActiveAligned();});
   return;
  }
  applyView(view);
@@ -157,6 +180,7 @@ function clearReport(){
  smartResult.value=null;trialResult.value=null;structureError.value="";
  smartJobId.value="";
  smartError.value="";
+ resetViewScroll();
  setJobParam("");
 }
 function setJobParam(jobId:string){
@@ -338,6 +362,7 @@ async function startSmartDetect(){
   }
   smartJobId.value=data.job_id;
   activeView.value=smartResult.value?"compare":"home";
+  syncHistoryState();
   if(structureError.value)smartError.value="结构检测未完成："+structureError.value+(trialResult.value?"。可手动打开「页面对照」。":"");
   await initializeReport();
  }catch(e:any){
@@ -380,6 +405,7 @@ async function fetchTrialReport(jobId:string){
  }catch{return null;}
 }
 async function applyJobResult(jobId:string,result:any){
+ if(scrollJobId!==jobId)resetViewScroll(jobId);
  structureError.value=result?.error||"";
  smartResult.value=structureError.value?null:result;
  smartJobId.value=jobId;
