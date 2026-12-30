@@ -140,7 +140,57 @@ def normalize_with_positions(text):
     return ''.join(chars), ends, raw
 
 
+CHECKBOX_CHARS = '□☐'
+CHECKED_CHARS = '☑☒■√✓✔'
+
+
+def _raw_span(ends, raw, start, end):
+    a = ends[start-1] if start > 0 else 0
+    b = ends[end-1] if end > 0 else len(raw)
+    return a, b
+
+
+def _checkbox_paragraph(t_text, b_text):
+    """模板用 □ 列选项时，勾选符号属于填写；单选项允许直接删除方框。"""
+    source, t_ends, t_raw = normalize_with_positions(t_text)
+    boxes = [i for i, ch in enumerate(source) if ch in CHECKBOX_CHARS]
+    if not boxes:
+        return None
+    value, b_ends, b_raw = normalize_with_positions(b_text)
+    if not value:
+        return None
+    glyph = '[' + CHECKBOX_CHARS + CHECKED_CHARS + ']' if len(boxes) > 1 else '[' + CHECKBOX_CHARS + CHECKED_CHARS + ']?'
+    pattern, pos = [], 0
+    for k, idx in enumerate(boxes):
+        pattern.append(re.escape(source[pos:idx]))
+        pattern.append(f'(?P<b{k}>{glyph})')
+        pos = idx + 1
+    pattern.append(re.escape(source[pos:]))
+    match = re.fullmatch(''.join(pattern), value)
+    if not match:
+        return None
+    changed = [(k, idx) for k, idx in enumerate(boxes) if match.group(f'b{k}') != source[idx]]
+    if not changed:
+        return {'status': 'same', 't_parts': [{'kind': 'fixed', 'text': t_raw}],
+                'b_parts': [{'kind': 'fixed', 'text': b_raw}], 'has_extra': False, 'field_review': False}
+    t_marks = [(idx, idx + 1, 'fill', _raw_span(t_ends, t_raw, idx, idx + 1)) for _, idx in changed]
+    b_marks = []
+    for k, _ in changed:
+        start, end = match.span(f'b{k}')
+        if end > start:
+            b_marks.append((start, end, 'fill', _raw_span(b_ends, b_raw, start, end)))
+    return {
+        'status': 'filled',
+        't_parts': display_parts(t_raw, t_ends, t_marks),
+        'b_parts': display_parts(b_raw, b_ends, b_marks),
+        'has_extra': False, 'field_review': False,
+    }
+
+
 def analyze_paragraph_match(t_text, b_text, hints=()):
+    checkbox = _checkbox_paragraph(t_text, b_text)
+    if checkbox is not None:
+        return checkbox
     source, t_ends, t_raw, fields = _template_fields(t_text, hints)
     value, b_ends, b_raw = normalize_with_positions(b_text)
     if not value:
@@ -1072,6 +1122,9 @@ def _classify_table_cell(t_text, b_text, row_no, col_no, hints=()):
         return 'empty', 'empty', False, None
     if t_syn == b_syn:
         return 'fixed', 'fixed', False, None
+    checkbox = _checkbox_paragraph(t_text, b_text)
+    if checkbox is not None and checkbox['status'] == 'filled':
+        return 'fill', 'fill', True, None
     if t_syn in ('姓名', '身份证号', '身份证号码', '联系电话', '手机号码', '邮政编码') and re.fullmatch(
             re.escape(t_syn) + r'[:：].+', b_syn):
         return 'review', 'review', True, {
@@ -1616,6 +1669,44 @@ def compare_matched_section(t_blocks, b_blocks, t_sec, b_sec):
             add_row(rows, 'pair', t=t_title, b=b_title, status='changed', note='章节标题修改')
 
         findings[0]['row_index'] = 0
+
+    t_text_len = sum(len(normalize(b.get('text', ''))) for b in t_items if b.get('kind') == 'paragraph')
+    b_text_len = sum(len(normalize(b.get('text', ''))) for b in b_items if b.get('kind') == 'paragraph')
+    b_range = b_blocks[b_sec['start']:b_sec['end']]
+    section_imgs = sum(int(b.get('images') or 0) for b in b_range)
+    first_b = b_items[0] if b_items else None
+    first_image = bool(first_b and first_b.get('kind') == 'paragraph'
+                       and not first_b.get('text', '').strip() and (first_b.get('images') or 0) > 0)
+    cover_image = False
+    if first_image and t_items:
+        t_first = next((b for b in t_items if b.get('kind') == 'paragraph' and b.get('text', '').strip()), None)
+        if t_first:
+            b_all = ''.join(normalize(b.get('text', '')) for b in b_items)
+            segs = fixed_segments(t_first.get('text', ''))
+            cover_image = not any(len(s) >= 4 and s in b_all for s in segs)
+    if section_imgs and (cover_image or b_text_len == 0 or (t_text_len >= 40 and b_text_len < t_text_len * 0.15)):
+        image_blocks = [b for b in b_range if (b.get('images') or 0) > 0]
+        for b in image_blocks:
+            add_row(rows, 'image_added', b_images=b.get('image_urls', []), status='review', note='图片内容')
+        findings.append({
+            'severity': 'manual_review',
+            'rule_id': 'BID_SECTION_IMAGE_ONLY',
+            'row_index': len(rows) - 1 if rows else None,
+            'message': f'该章节我方内容以图片/扫描件呈现（{section_imgs} 张图，可提取文字很少），无法逐段核对模板固定文字，请人工核对。',
+        })
+        counts = {'critical': 0, 'manual_review': 0, 'info': 0}
+        for f in findings:
+            counts[f['severity']] = counts.get(f['severity'], 0) + 1
+        return {
+            'status': 'critical' if counts['critical'] else 'review',
+            'findings': findings,
+            'rows': rows,
+            'fill_count': 0,
+            'counts': counts,
+            'images': {'template': t_images, 'bid': b_images},
+            'template_blocks': len(t_items),
+            'bid_blocks': len(b_items),
+        }
     format_changes = []
     added_paragraphs = 0
     added_tables = 0
@@ -1867,17 +1958,27 @@ def build_missing_section(t_blocks, t_sec):
             add_row(rows, 'image_missing', t_images=b.get('image_urls', []), status='missing', note='整章缺失')
         else:
             add_row(rows, 'missing', t=b.get('text', ''), status='missing', note='整章缺失')
-    findings = [{
-        'severity': 'critical',
-        'rule_id': 'TEMPLATE_SECTION_MISSING',
-        'message': f'模板要求的章节「{t_sec["title"]}」在我方文件中未找到。',
-    }]
+    if not items and not images:
+        # 模板中只有标题的占位章节，投标文件不一定原样保留标题。
+        findings = [{
+            'severity': 'manual_review',
+            'rule_id': 'TEMPLATE_SECTION_MISSING',
+            'message': f'模板章节「{t_sec["title"]}」仅有标题、无正文内容，我方文件中未找到该标题，请确认是否需要保留。',
+        }]
+        counts = {'critical': 0, 'manual_review': 1, 'info': 0}
+    else:
+        findings = [{
+            'severity': 'critical',
+            'rule_id': 'TEMPLATE_SECTION_MISSING',
+            'message': f'模板要求的章节「{t_sec["title"]}」在我方文件中未找到。',
+        }]
+        counts = {'critical': 1, 'manual_review': 0, 'info': 0}
     return {
         'status': 'missing',
         'findings': findings,
         'rows': rows,
         'fill_count': 0,
-        'counts': {'critical': 1, 'manual_review': 0, 'info': 0},
+        'counts': counts,
         'images': {'template': images, 'bid': 0},
         'template_blocks': len(items),
         'bid_blocks': 0,
@@ -2180,6 +2281,7 @@ def _badge_class(sev):
 
 _REPORT_RULE_LABELS = {
     'ADDED_CONTENT': '新增段落', 'EXTRA_BID_SECTION': '模板外章节', 'EXTRA_TABLE_ADDED': '新增表格',
+    'BID_SECTION_IMAGE_ONLY': '章节为图片/扫描件',
     'FIELD_VALUE_REVIEW': '填写值复核', 'FIXED_TEXT_CHANGED': '固定文字改动', 'FORMAT_OR_LAYOUT_CHANGED': '排版格式差异',
     'IMAGE_OR_SEAL_ADDED': '图片/签章增加', 'IMAGE_OR_SEAL_MISSING': '图片/签章缺失',
     'PARAGRAPH_EXTRA_TEXT': '段落额外文字', 'SECTION_TITLE_CHANGED': '章节标题改动',

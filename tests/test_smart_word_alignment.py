@@ -173,3 +173,33 @@ class WordAlignmentTests(unittest.TestCase):
         self.assertFalse(findings)
         cell = next(c for c in rows[1]['t_cells'] if c['value'])
         self.assertEqual(cell['coord'], 'R2C2')
+
+
+class ImageOnlySectionTests(unittest.TestCase):
+    def test_image_only_bid_section_is_review_not_missing_text(self):
+        from io import BytesIO
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for side in (0, 1):
+                doc = Document()
+                if not side:
+                    doc.add_paragraph('第六章 投标文件格式')
+                doc.add_paragraph('一、商务应答函')
+                if not side:
+                    doc.add_paragraph('应答人名称：（盖单位公章）')
+                    doc.add_paragraph('我方承诺遵守招标文件的全部要求，并按期提交完整应答文件。')
+                else:
+                    img = BytesIO()
+                    Image.new('RGB', (12, 12), 'white').save(img, 'PNG')
+                    doc.add_picture(img)
+                doc.add_paragraph('二、其他说明')
+                doc.add_paragraph('我方确认遵守本项目约定的全部条款，按期交付合同约定的全部产品并提供相关服务。')
+                path = Path(tmp) / f'{side}.docx'
+                doc.save(path)
+                paths.append(path)
+            result = json.loads(json.dumps(word.analyze_pair(*paths)))
+            sec = result['sections'][0]
+            self.assertEqual(sec['status'], 'review')
+            self.assertEqual([f['rule_id'] for f in sec['findings'] if f['severity'] == 'critical'], [])
+            self.assertIn('BID_SECTION_IMAGE_ONLY', [f['rule_id'] for f in sec['findings']])

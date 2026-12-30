@@ -133,6 +133,28 @@ class WordFieldTests(unittest.TestCase):
         self.assertIn('全部', rows[1]['t'])
         self.assertEqual(r['summary']['critical'], 1)
 
+    def test_checkbox_selection_and_removed_box_are_fills(self):
+        for t, b in [('□是          □否          □不涉及', '☑是          □否          □不涉及'),
+                     ('□是          □否          □不涉及', '□是          ☑否          □不涉及'),
+                     ('□非木质包装材料；', '非木质包装材料；')]:
+            parsed = word.analyze_paragraph_match(t, b)
+            self.assertIsNotNone(parsed, t)
+            self.assertEqual(parsed['status'], 'filled', t)
+            self.assertEqual(''.join(p['text'] for p in parsed['b_parts']), b)
+        self.assertIsNone(word.analyze_paragraph_match('□是 必须遵守', '☑是 可以偏离'))
+
+    def test_date_blanks_and_sentence_tail_are_fills(self):
+        for t, b in [
+            ('日期：_     __ 年_     __月_    _ _日', '日期：_ 2026_ 年_ 12__月_ 18 _日'),
+            ('成立时间：年月日', '成立时间：2006年5月31日'),
+            ('_______年_______月_______日', '日期： 2026 年 12 月 14_日'),
+            ('其他补充说明（如有）： ____________________', '其他补充说明（如有）：无。_'),
+        ]:
+            parsed = word.analyze_paragraph_match(t, b)
+            self.assertIsNotNone(parsed, t)
+            self.assertEqual(parsed['status'], 'filled', t)
+            self.assertEqual(''.join(p['text'] for p in parsed['b_parts']), b)
+
     def test_format_details_and_escaping(self):
         r = self.report([('甲方承诺<示例>。', '甲方承诺<示例>。'), ('服务期 12 个月。', '服务期 120 个月。')], spacing=True)
         fmt = next(f for f in r['findings'] if f['rule_id'] == 'FORMAT_OR_LAYOUT_CHANGED')

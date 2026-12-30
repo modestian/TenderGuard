@@ -66,11 +66,13 @@ def identify_fields(raw, source, ends, placeholders, hints=()):
 
     date = _DATE_BLANK.fullmatch(source)
     start = len(date['prefix'] or '') if date else 0
-    if date and (re.search(r'年\s+月\s+日', raw) or re.search(r'[_＿XxＸ]', source[start:])):
+    if date and (re.search(r'年\s+月\s+日', raw) or re.search(r'[_＿XxＸ]', source[start:])
+                 or source[start:] == '年月日'):
         for unit, pattern in zip('年月日', (r'\d{4}', r'\d{1,2}', r'\d{1,2}')):
             end = source.index(unit, start)
             prefix = r'(?:日期[：:])?' if start == 0 else ''
-            add(start, end, 'date', prefix + pattern)
+            # 下划线空位补填后常残留两侧底线或空格。
+            add(start, end, 'date', prefix + r'[_＿]*(?:' + pattern + r')[_＿]*')
             start = end + 1
         return candidates
 
@@ -96,7 +98,11 @@ def identify_fields(raw, source, ends, placeholders, hints=()):
     for m in _EXPLICIT.finditer(raw):
         a, b = m.span()
         i, j = bisect_right(ends, a), bisect_right(ends, b)
-        add(i, j, *_value_type(source[:i], source[j:]), (a, b))
+        kind, pattern = _value_type(source[:i], source[j:])
+        if kind == 'text' and j == len(source):
+            # 句末空位可以填写整句（含句号等标点），不吞掉固定的后续文字。
+            pattern = r'[^\r\n]{0,240}'
+        add(i, j, kind, pattern, (a, b))
 
     # 冒号本身不打开任意长度的正文。只接受末尾、标点前或紧邻下一个字段。
     labels = list(_LABEL.finditer(raw))
