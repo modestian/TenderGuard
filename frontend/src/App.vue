@@ -584,14 +584,23 @@ function gotoSection(id:string,rowIndex?:number){
 }
 function openSmartHtml(){if(smartJobId.value)window.open(`/api/smart/report/${smartJobId.value}/html`,"_blank");}
 let jumpLockUntil=0,scrollRaf=0;
+function alignedViewport(){
+ return document.querySelector<HTMLElement>(".aligned-scroll");
+}
+function alignedStickyHeight(container:HTMLElement){
+ const header=container.querySelector<HTMLElement>(".aligned-header");
+ return header&&getComputedStyle(header).position==="sticky"?header.offsetHeight:0;
+}
 function syncActiveAligned(){
  if(activeView.value!=="compare"||Date.now()<jumpLockUntil)return;
  const list=alignedSections.value;
- if(!list.length)return;
- const nav=document.querySelector(".topbar") as HTMLElement|null;
- const header=document.querySelector(".aligned-header") as HTMLElement|null;
- const stickyHeader=header&&getComputedStyle(header).position==="sticky"?header.offsetHeight:0;
- const threshold=(nav?.offsetHeight||0)+stickyHeader+28;
+ const container=alignedViewport();
+ if(!list.length||!container)return;
+ if(container.scrollHeight>container.clientHeight+2&&container.scrollTop+container.clientHeight>=container.scrollHeight-2){
+  activeAlignedId.value=String(list[list.length-1].id);
+  return;
+ }
+ const threshold=container.getBoundingClientRect().top+alignedStickyHeight(container)+20;
  let current=list[0];
  for(const sec of list){
   const el=document.getElementById("aligned-"+sec.id);
@@ -605,14 +614,12 @@ function onAlignedScroll(){
 }
 function jumpToAligned(id:string|number){
  const el=document.getElementById("aligned-"+id);
- if(!el)return;
+ const container=alignedViewport();
+ if(!el||!container)return;
  activeAlignedId.value=String(id);
- jumpLockUntil=Date.now()+700;
- const header=document.querySelector(".aligned-header") as HTMLElement|null;
- const nav=document.querySelector(".topbar") as HTMLElement|null;
- const stickyHeader=header&&getComputedStyle(header).position==="sticky"?header.offsetHeight:0;
- const offset=(nav?.offsetHeight||0)+stickyHeader+12;
- window.scrollTo({top:Math.max(0,el.getBoundingClientRect().top+window.scrollY-offset),behavior:"smooth"});
+ jumpLockUntil=Date.now()+120;
+ const top=el.getBoundingClientRect().top-container.getBoundingClientRect().top+container.scrollTop-alignedStickyHeight(container)-6;
+ container.scrollTo({top:Math.max(0,top)});
 }
 function stepAligned(delta:number){
  const list=alignedSections.value;
@@ -636,7 +643,6 @@ function onBeforeUnload(event:BeforeUnloadEvent){
  event.returnValue="";
 }
 onMounted(()=>{
- window.addEventListener("scroll",onAlignedScroll,{passive:true});
  window.addEventListener("popstate",onPopState);
  window.addEventListener("beforeunload",onBeforeUnload);
  window.history.replaceState({...window.history.state,view:activeView.value},"");
@@ -646,7 +652,6 @@ onMounted(()=>{
  void restoreJobFromUrl();
 });
 onUnmounted(()=>{
- window.removeEventListener("scroll",onAlignedScroll);
  window.removeEventListener("popstate",onPopState);
  window.removeEventListener("beforeunload",onBeforeUnload);
  if(scrollRaf)cancelAnimationFrame(scrollRaf);
@@ -832,7 +837,7 @@ function assetUrl(url:string){return url;}
       <span class="seg-legend"><i class="seg-swatch bad"></i>{{isExcel?"固定内容或格式异常":"固定文字异常"}}</span>
      </div>
     </div>
-    <div class="aligned-scroll" :class="{'stack-sheets':isExcel&&stackSheets}">
+    <div class="aligned-scroll" :class="{'stack-sheets':isExcel&&stackSheets}" @scroll.passive="onAlignedScroll">
      <div class="aligned-header"><span>{{isExcel?"招标模板工作表（原文）":"招标文件格式章节（原文）"}}</span><span>{{isExcel?"我方投标工作簿（对应内容）":"我方投标文件（对应内容）"}}</span></div>
      <template v-for="sec in alignedSections" :key="'al-'+sec.id">
       <div :id="'aligned-'+sec.id" class="aligned-sec-title" :class="sec.status">
