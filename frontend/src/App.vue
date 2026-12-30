@@ -572,7 +572,7 @@ async function stopSmartDetect(){
  smartNotice.value="已停止检测，可重新选择文件后开始检测。";
 }
 async function initializeReport(){
- stackSheets.value=isExcel.value&&alignedSections.value.some(s=>s.rows?.some((r:any)=>r.cols>=8));
+ stackSheets.value=false;
  for(const k of Object.keys(expanded))delete expanded[k];
  const allSections=smartResult.value?.sections||[];
  const bigReport=allSections.reduce((n:number,s:any)=>n+(s.rows?.length||0),0)>600;
@@ -992,7 +992,9 @@ function assetUrl(url:string){return url;}
    <div class="compare-layout">
    <section class="preview-panel compare-frame">
     <div class="preview-head">
-     <el-checkbox v-if="isExcel" v-model="stackSheets">按行上下对照</el-checkbox>
+     <button v-if="isExcel" type="button" class="layout-toggle" :class="{active:stackSheets}" :aria-pressed="stackSheets" :title="stackSheets?'切换为左右对照':'切换为按行上下对照'" @click="stackSheets=!stackSheets">
+      <span class="layout-toggle-icon" aria-hidden="true">{{stackSheets?"⇅":"⇄"}}</span>{{stackSheets?"上下对照":"左右对照"}}
+     </button>
      <div class="preview-tools">
       <span class="seg-legend"><i class="seg-swatch fill"></i>{{isExcel?"填写/新增单元格":"模板空位与填写值"}}</span>
       <span v-if="!isExcel" class="seg-legend"><i class="seg-swatch extra"></i>待复核文字</span>
