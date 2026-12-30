@@ -94,7 +94,6 @@ async function locate(f:Finding,fromPage=false){
    </select>
    <button :disabled="index>=pairs.length-1" aria-label="下一组" @click="move(index+1)">›</button>
   </div>
-  <b v-else>页面对照</b>
   <span class="score" :class="{weak:(current.score??0)<40}" :title="'模板 '+summary.template_pages+' 页，投标 '+summary.bid_pages+' 页，配对 '+summary.paired+' 组'">
    {{current.score===null?'未配对':'匹配度 '+current.score+'%'}}
   </span>
@@ -162,11 +161,11 @@ async function locate(f:Finding,fromPage=false){
 </template>
 
 <style scoped>
-.visual{border:1px solid var(--border);border-radius:8px;background:#fff;color:#243954;overflow:hidden}
+.visual{height:100%;min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:8px;background:#fff;color:#243954;overflow:hidden}
 .tools,.group,.caption,.legend,.steps,.entry b{display:flex;align-items:center}
-.tools{position:relative;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border);font-size:13px}
+.tools{position:relative;flex:0 0 auto;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border);font-size:13px}
 .tools>.pager{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)}
-.tools>b,.legend b{font-size:15px}
+.legend b{font-size:15px}
 .score{margin-right:auto;color:#64758c}
 .score.weak{color:#a45310}
 .group{border:1px solid #d9e1ec;border-radius:5px;overflow:hidden}
@@ -177,7 +176,7 @@ button:disabled{color:#adb8c9;cursor:default}
 .group button:enabled:hover,.group button[aria-pressed=true],.steps button:enabled:hover{background:#ebf2ff;color:#2056c7}
 .tools input{vertical-align:middle;accent-color:#2056c7}
 .tools a{color:#2056c7;text-decoration:none}
-.workspace{display:grid;grid-template-columns:minmax(0,1fr) 282px;height:clamp(470px,calc(100dvh - var(--header) - 116px),1320px);margin-top:10px}
+.workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 282px;margin-top:10px}
 .stage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:1px;background:#d6dfeb;min-height:0}
 .stage.stacked{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr))}
 .column{display:flex;flex-direction:column;min-height:0;background:#e8edf4}
@@ -198,7 +197,7 @@ aside{display:flex;flex-direction:column;border-left:1px solid var(--border);min
 .steps{padding-block:5px;font-size:12px;background:#f5f8fc;color:#536583;border-block:1px solid var(--border)}
 .steps span:first-child{margin-right:auto}
 .steps button{border-radius:4px;font-size:16px;background:transparent}
-.entries{overflow:auto;position:relative;flex:1;scrollbar-width:thin}
+.entries{overflow:auto;overscroll-behavior:contain;position:relative;flex:1;scrollbar-width:thin}
 .entry{display:grid;gap:6px;text-align:left;width:100%;padding:12px 14px;font-size:13px;line-height:1.55;border-bottom:1px solid #edf1f6;overflow-wrap:anywhere}
 .entry span{color:#526680}
 .entry:hover,.entry.chosen{background:#f0f5ff}
@@ -208,7 +207,8 @@ aside{display:flex;flex-direction:column;border-left:1px solid var(--border);min
 .empty,.note{padding:14px;color:#60748c;font-size:12px;line-height:1.6}
 .note{border-top:1px solid var(--border)}
 @media(max-width:1000px){
- .workspace{grid-template-columns:minmax(0,1fr);height:auto}
+ .visual{height:auto;overflow:visible}
+ .workspace{flex:none;grid-template-columns:minmax(0,1fr)}
  .stage{height:62dvh}
  aside{height:38dvh;border-left:0}
  .note{display:none}

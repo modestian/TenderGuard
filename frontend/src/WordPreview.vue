@@ -37,7 +37,7 @@ function turn(i:number,n:number){
 <template>
  <section class="word-preview">
   <header>
-   <button @click="$emit('back')">← 返回</button>
+   <button class="back" @click="$emit('back')">← 返回对照</button>
    <div v-if="current" class="pager">
     <button :disabled="index===0" @click="index--">上一项</button>
     <select v-model="index" aria-label="章节与风险">
@@ -79,11 +79,13 @@ function turn(i:number,n:number){
 </template>
 
 <style scoped>
-.word-preview{padding:12px;font-size:13px;color:var(--text)}
+.word-preview{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:12px;font-size:13px;color:var(--text)}
 header{position:relative;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px}
 button,select,input{font:inherit;color:inherit;background:white;border:1px solid var(--border);border-radius:5px;padding:5px;cursor:pointer}
 button:disabled{opacity:.45;cursor:default}
 button:hover:enabled{color:var(--blue);border-color:currentColor}
+button.back{padding:7px 14px;font-weight:600;background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 1px 3px rgba(32,86,199,.28)}
+button.back:hover:enabled{background:#1847ad;border-color:#1847ad;color:#fff}
 select,span{min-width:0;flex:1 1 140px;overflow-wrap:anywhere;max-width:100%}
 small{color:var(--blue)}
 input[type=number]{width:68px}
@@ -96,10 +98,10 @@ p{margin:8px 6px 20px;overflow-wrap:anywhere;line-height:1.6}
  .pager{position:static;transform:none}
  .pager select{width:auto;flex:1 1 140px}
 }
-.spread{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-article{background:white;border:1px solid var(--border);border-radius:8px;padding:4px;min-width:0}
-.paper{height:72vh;overflow:auto;background:#e8ecf1}
+.spread{flex:1;min-height:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+article{display:flex;flex-direction:column;min-height:0;background:white;border:1px solid var(--border);border-radius:8px;padding:4px;min-width:0}
+.paper{flex:1;min-height:0;height:auto;overflow:auto;overscroll-behavior:contain;background:#e8ecf1}
 img{display:block;max-width:none;margin:auto}
-.empty-page{padding:16vh 0;text-align:center;background:var(--bg)}
-@media(max-width:760px){.spread{grid-template-columns:minmax(0,1fr)}.paper{height:55vh}}
+.empty-page{flex:1;min-height:0;padding:16vh 0;text-align:center;background:var(--bg)}
+@media(max-width:760px){.word-preview{height:auto;overflow:visible}.spread{flex:none;grid-template-columns:minmax(0,1fr)}.paper{flex:none;height:55vh}}
 </style>

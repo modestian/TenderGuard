@@ -4,6 +4,7 @@ import WordPreview from "./WordPreview.vue";
 import WordText from "./WordText.vue";
 import FormatChanges from "./FormatChanges.vue";
 import PageCompare from "./PageCompare.vue";
+import { ElMessageBox } from "element-plus";
 import axios from "axios";
 const uploads=computed(()=>[
  {key:"tender" as const,title:"招标文件",hint:"招标方提供的原始模板",file:smartTender.value},
@@ -25,6 +26,8 @@ let detectRun=0;
 const smartNotice=ref("");
 const trialEnabled=ref(false),trialResult=ref<any>(null),structureError=ref("");
 const recentJobs=ref<any[]>([]),recentLoading=ref(false);
+const historyOpen=ref(true),selectedJobIds=ref<string[]>([]),historyBusy=ref(false);
+const allRecentSelected=computed(()=>recentJobs.value.length>0&&selectedJobIds.value.length===recentJobs.value.length);
 const smartDrag=ref<"tender"|"bid"|"">("");
 const alignedSections=computed(()=>((smartResult.value?.sections||[]) as any[]).filter(s=>s.status!=="extra"));
 const activeAlignedId=ref("");
@@ -39,6 +42,8 @@ const activeView=ref<"home"|"compare"|"risks"|"visual">("home");
 const officeStatus=ref<{available:boolean;path?:string|null;message:string}|null>(null),officeStatusLoading=ref(false);
 const smartReady=computed(()=>!!smartTender.value&&!!smartBid.value&&fileKind(smartTender.value)===fileKind(smartBid.value));
 const isExcel=computed(()=>smartResult.value?.kind==="excel"||(!smartResult.value&&fileKind(smartTender.value||smartBid.value)==="xlsx"));
+const viewTitle=computed(()=>activeView.value==="home"?"文件比对":activeView.value==="compare"?(isExcel.value?"工作表对照":"章节对照"):activeView.value==="risks"?(isExcel.value?"风险清单与工作表明细":"风险清单与章节明细"):"页面对照");
+const viewSubtitle=computed(()=>activeView.value==="home"?"上传一份招标模板。Word 商务、技术和报价分册可一起上传，系统将合并核对章节。":activeView.value==="compare"?(isExcel.value?"按工作表核对招标模板与投标工作簿，高亮处为填写或差异内容。":"按章节核对招标模板与投标文件，高亮处为填写或差异内容。"):activeView.value==="risks"?`点击风险项查看对应${isExcel.value?"工作表":"章节"}，请逐项确认严重风险和人工复核项。`:(isExcel.value?"按打印页配对模板与投标工作簿，查看页面文字与画面差异。":"按章节定位原页，对照模板与投标文件的渲染页面。"));
 const stackSheets=ref(false);
 const smartFileExt=computed(()=>smartTender.value?.name.toLowerCase().endsWith(".xlsx")?"xlsx":"docx");
 const smartLoadingText=computed(()=>smartFileExt.value==="xlsx"?"正在逐个工作表比对单元格、公式、格式与图片，请稍候…":"正在定位模板章节并核对投标文件，大文件可能需要几分钟…");
@@ -175,13 +180,48 @@ function formatTime(ts:number){
 async function loadRecentJobs(){
  recentLoading.value=true;
  try{
-  const {data}=await api.get("/smart/recent-jobs",{params:{limit:3},timeout:5000});
+  const {data}=await api.get("/smart/recent-jobs",{params:{limit:10},timeout:5000});
   recentJobs.value=Array.isArray(data?.items)?data.items:[];
+  const valid=new Set(recentJobs.value.map((job:any)=>job.job_id));
+  selectedJobIds.value=selectedJobIds.value.filter((id:string)=>valid.has(id));
  }catch{/* 保留上一次列表 */}
  finally{recentLoading.value=false;}
 }
+function toggleJobSelect(id:string,checked:boolean){
+ if(checked){if(!selectedJobIds.value.includes(id))selectedJobIds.value.push(id);}
+ else selectedJobIds.value=selectedJobIds.value.filter((x:string)=>x!==id);
+}
+function toggleAllRecent(){
+ selectedJobIds.value=allRecentSelected.value?[]:recentJobs.value.map((job:any)=>job.job_id);
+}
+async function deleteRecentJobs(ids:string[]){
+ if(!ids.length||smartBusy.value||historyBusy.value)return;
+ const label=ids.length===1?"该条检测记录":"选中的 "+ids.length+" 条检测记录";
+ try{
+  await ElMessageBox.confirm(`确认删除${label}？对应上传文件、报告和页面渲染文件会从本地 temp/ 目录删除，无法恢复。`,"删除检测记录",{type:"warning",confirmButtonText:"删除",cancelButtonText:"取消"});
+ }catch{return;}
+ historyBusy.value=true;
+ try{
+  const results=await Promise.allSettled(ids.map(id=>api.delete(`/smart/jobs/${id}`,{timeout:15000})));
+  const failed=results.filter(result=>result.status==="rejected").length;
+  const deleted=results.length-failed;
+  if(ids.includes(smartJobId.value)&&deleted>0){
+   const view=activeView.value;
+   stopProgressPolling();smartResult.value=null;trialResult.value=null;structureError.value="";
+   smartJobId.value="";smartError.value="";setJobParam("");
+   if(view!=="home"){activeView.value="home";syncHistoryState("home");}
+  }
+  smartNotice.value=failed?`已删除 ${deleted} 条，另有 ${failed} 条删除失败，请重试。`:`已删除 ${deleted} 条检测记录。`;
+ }finally{
+  historyBusy.value=false;
+  await loadRecentJobs();
+ }
+}
+function deleteRecentJob(job:any){return deleteRecentJobs([job.job_id]);}
+function deleteSelectedJobs(){return deleteRecentJobs([...selectedJobIds.value]);}
 async function openRecent(job:any){
  if(smartBusy.value||!job?.job_id)return;
+ if(window.matchMedia("(max-width:960px)").matches)historyOpen.value=false;
  const run=++restoreRun;
  smartBusy.value=true;smartNotice.value="";clearReport();resetProgress("正在加载最近检测结果…");
  try{
@@ -558,20 +598,61 @@ function assetUrl(url:string){return url;}
     <button class="nav-item" :class="{active:activeView==='risks'}" :disabled="!smartResult" @click="goView('risks')">风险清单<em v-if="smartResult?.summary?.critical" class="crit">{{smartResult.summary.critical}}</em><em v-else-if="smartResult" class="warn">{{smartResult.findings?.length||0}}</em></button>
     <button class="nav-item" :class="{active:activeView==='visual'}" :disabled="!trialResult" @click="goView('visual')">页面对照</button>
    </nav>
+   <button type="button" class="history-toggle" :class="{active:historyOpen}" :aria-expanded="historyOpen" aria-controls="history-sidebar" @click="historyOpen=!historyOpen">历史记录<span>{{recentJobs.length}}</span></button>
    <span class="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>本地工作台</span>
   </div>
  </header>
- <main>
+ <div class="shell-body">
+  <aside id="history-sidebar" class="history-side" :class="{collapsed:!historyOpen}" aria-label="检测历史">
+   <div class="history-head">
+    <div><h2>检测历史</h2><small>保留最近 {{recentJobs.length}} / 10 条 · 超出后自动清理最早记录</small></div>
+    <button type="button" class="history-refresh" :disabled="recentLoading" title="刷新历史记录" @click="loadRecentJobs">刷新</button>
+   </div>
+   <div class="history-tools">
+    <label class="history-check"><input type="checkbox" :checked="allRecentSelected" :disabled="!recentJobs.length||historyBusy" @change="toggleAllRecent"> 全选</label>
+    <button type="button" class="history-delete-selected" :disabled="!selectedJobIds.length||smartBusy||historyBusy" @click="deleteSelectedJobs">删除所选{{selectedJobIds.length?`（${selectedJobIds.length}）`:""}}</button>
+   </div>
+   <div class="history-list">
+    <p v-if="recentLoading&&!recentJobs.length" class="history-empty">正在加载…</p>
+    <p v-else-if="!recentJobs.length" class="history-empty">暂无检测历史</p>
+    <div v-for="job in recentJobs" :key="job.job_id" class="history-item" :class="{active:job.job_id===smartJobId}">
+     <input type="checkbox" class="history-select" :aria-label="'选择'+job.job_id" :checked="selectedJobIds.includes(job.job_id)" :disabled="historyBusy" @change="toggleJobSelect(job.job_id,($event.target as HTMLInputElement).checked)">
+     <button type="button" class="history-open" :disabled="smartBusy" @click="openRecent(job)">
+      <b :title="job.tender_file">{{job.tender_file}}</b>
+      <span :title="job.bid_file">↔ {{job.bid_file}}</span>
+      <span class="history-meta">
+       <el-tag size="small" :type="statusMeta[job.status]?.type">{{statusMeta[job.status]?.label||cnStatus(job.status)}}</el-tag>
+       <em v-if="job.summary?.critical" class="crit">严重 {{job.summary.critical}}</em>
+       <em v-if="job.summary?.manual_review" class="warn">复核 {{job.summary.manual_review}}</em>
+       <small v-if="job.has_trial" class="trial">含页面对照</small>
+       <time>{{formatTime(job.finished_at)}}</time>
+      </span>
+     </button>
+     <button type="button" class="history-del" :disabled="smartBusy||historyBusy" title="删除这条记录" @click="deleteRecentJob(job)">删除</button>
+    </div>
+   </div>
+   <div class="history-foot">任务文件与报告保存在项目 temp/ 目录</div>
+  </aside>
+  <main>
+  <header class="view-title-bar">
+   <div>
+    <h1>{{viewTitle}}</h1>
+    <p v-if="viewSubtitle">{{viewSubtitle}}</p>
+   </div>
+   <div v-if="activeView==='risks'&&smartResult" class="smart-buttons">
+    <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
+    <el-button plain @click="goView('compare')">返回{{isExcel?"工作表":"章节"}}对照</el-button>
+    <el-button type="primary" plain @click="openSmartHtml">打开完整报告 ↗</el-button>
+   </div>
+  </header>
   <el-alert v-if="smartResult?.trial?.error&&activeView!=='home'" type="warning" :closable="false" :title="'页面对照失败，已保留结构检测。'+smartResult.trial.error"/>
   <el-alert v-if="structureError&&activeView==='visual'" type="warning" :closable="false" :title="'结构检测未完成，仅显示渲染页。'+structureError"/>
-  <WordPreview v-if="hasPreview" ref="wordPreview" v-show="activeView==='visual'" :key="smartJobId" :report="trialResult" @back="returnFromPreview"/>
-  <PageCompare v-else-if="trialResult" v-show="activeView==='visual'" :key="smartJobId" :report="trialResult" :job="smartJobId"/>
-  <template v-if="activeView==='home'">
+  <div v-show="activeView==='visual'" class="view-fill visual-view">
+   <WordPreview v-if="hasPreview" ref="wordPreview" :key="smartJobId" :report="trialResult" @back="returnFromPreview"/>
+   <PageCompare v-else-if="trialResult" :key="smartJobId" :report="trialResult" :job="smartJobId"/>
+  </div>
+  <div v-if="activeView==='home'" class="view-scroll home-view">
   <section class="upload-home">
-   <div class="smart-head">
-    <h1>文件比对</h1>
-    <p>上传一份招标模板。Word 商务、技术和报价分册可一起上传，系统将合并核对章节。</p>
-   </div>
    <div class="upload-panel" :aria-busy="smartBusy">
     <div class="smart-uploads">
      <div v-for="(item,i) in uploads" :key="item.key" class="upload-field">
@@ -630,24 +711,6 @@ function assetUrl(url:string){return url;}
      <p v-if="trialEnabled" class="smart-progress-note">启用 LibreOffice 页面对照时，大文件或多分册可能需要十分钟以上，请保持页面和后端运行。</p>
     </div>
    </div>
-   <section v-if="recentJobs.length" class="recent-jobs">
-    <div class="recent-head"><h2>最近检测</h2><small>本地保留最近 3 次结果，点击直接查看</small></div>
-    <div class="recent-list">
-     <button v-for="job in recentJobs" :key="job.job_id" type="button" class="recent-item" :disabled="smartBusy" @click="openRecent(job)">
-      <div class="recent-main">
-       <b :title="job.tender_file">{{job.tender_file}}</b>
-       <span :title="job.bid_file">↔ {{job.bid_file}}</span>
-      </div>
-      <div class="recent-meta">
-       <el-tag size="small" :type="statusMeta[job.status]?.type">{{statusMeta[job.status]?.label||cnStatus(job.status)}}</el-tag>
-       <em v-if="job.summary?.critical" class="crit">严重 {{job.summary.critical}}</em>
-       <em v-if="job.summary?.manual_review" class="warn">复核 {{job.summary.manual_review}}</em>
-       <small v-if="job.has_trial" class="trial">含页面对照</small>
-       <time>{{formatTime(job.finished_at)}}</time>
-      </div>
-     </button>
-    </div>
-   </section>
    <section class="scope">
     <h2>检测范围</h2>
     <div class="formats">
@@ -655,15 +718,15 @@ function assetUrl(url:string){return url;}
      <div><span>X</span><div><b>Excel 工作簿</b><p>按工作表核对单元格内容、公式、格式和图片。</p></div></div>
     </div>
    </section>
+   <footer>文件在后端处理并保存，原件保持只读。检测结果仅供人工复核。</footer>
   </section>
-  </template>
+  </div>
 
-  <template v-else-if="activeView==='compare'">
+  <div v-else-if="activeView==='compare'" class="view-fill">
   <section v-if="smartResult" id="smart-result" class="smart-result">
    <div class="compare-layout">
    <section class="preview-panel compare-frame">
     <div class="preview-head">
-     <h3>{{isExcel?"工作表对照":"章节对照"}}</h3>
      <el-checkbox v-if="isExcel" v-model="stackSheets">按行上下对照</el-checkbox>
      <div class="preview-tools">
       <span class="seg-legend"><i class="seg-swatch fill"></i>{{isExcel?"填写/新增单元格":"模板空位与填写值"}}</span>
@@ -780,19 +843,11 @@ function assetUrl(url:string){return url;}
   </div>
   </section>
   <div v-else class="empty-view"><p>还没有智能检测结果。</p><el-button type="primary" @click="goView('home')">去上传文件</el-button></div>
-  </template>
+  </div>
 
-  <template v-else-if="activeView==='risks'">
+  <div v-else-if="activeView==='risks'" class="view-fill risks-view">
   <template v-if="smartResult">
    <section class="view-page">
-    <div class="view-head">
-     <div><h2>{{isExcel?"风险清单与工作表明细":"风险清单与章节明细"}}</h2><p>点击风险项查看对应{{isExcel?"工作表":"章节"}}，请逐项确认严重风险和人工复核项。</p></div>
-     <div class="smart-buttons">
-      <el-tag :type="statusMeta[smartResult.status]?.type" size="large" effect="dark">{{statusMeta[smartResult.status]?.label||cnStatus(smartResult.status)}}</el-tag>
-      <el-button plain @click="goView('compare')">返回{{isExcel?"工作表":"章节"}}对照</el-button>
-      <el-button type="primary" plain @click="openSmartHtml">打开完整报告 ↗</el-button>
-     </div>
-    </div>
    <div class="smart-cards risk-summary">
     <div><strong>{{smartSummary.template_sections}}</strong><small>{{isExcel?"工作表":"模板章节"}}</small></div>
     <div><strong>{{smartSummary.matched_sections}}</strong><small>{{isExcel?"已匹配工作表":"已匹配章节"}}</small></div>
@@ -915,9 +970,8 @@ function assetUrl(url:string){return url;}
    </section>
   </template>
   <div v-else class="empty-view"><p>还没有智能检测结果。</p><el-button type="primary" @click="goView('home')">去上传文件</el-button></div>
-  </template>
-
-  <footer>文件在后端处理并保存，原件保持只读。检测结果仅供人工复核。</footer>
- </main>
+  </div>
+  </main>
+ </div>
 </div>
 </template>

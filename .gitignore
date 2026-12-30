@@ -3,6 +3,7 @@ node_modules/
 dist/
 __pycache__/
 *.pyc
+temp/
 backend/storage/jobs/*
 !backend/storage/jobs/.gitkeep
 backend/storage/uploads/*

@@ -15,7 +15,8 @@
 | `GET /api/health` | 服务健康检查 |
 | `POST /api/smart/jobs` | 创建任务 ID，用于后续轮询进度 |
 | `GET /api/smart/jobs/{job_id}` | 查询任务状态、阶段、进度、耗时与错误 |
-| `GET /api/smart/recent-jobs` | 查询最近完成的检测任务摘要，默认 3 条，最多 20 条 |
+| `GET /api/smart/recent-jobs` | 查询最近完成的检测任务摘要，默认 10 条；查询前会清理超出 10 条的最早任务 |
+| `DELETE /api/smart/jobs/{job_id}` | 删除指定任务的本地文件与报告；运行中的任务返回 409 |
 | `POST /api/smart/word-detect` | Word 智能检测。表单字段 `tender_file`、一个或多个 `bid_file`，可选 `trial=true`、`job_id` |
 | `POST /api/smart/excel-detect` | Excel 智能检测。表单字段 `tender_file`、`bid_file`，可选 `trial=true`、`job_id` |
 | `GET /api/smart/report/{job_id}` / `GET /api/smart/report/{job_id}/html` | 结构检测 JSON / HTML 报告。加 `?trial=true` 获取页面对照报告 |

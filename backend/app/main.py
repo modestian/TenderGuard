@@ -4,18 +4,20 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from typing import List
-import json, uuid, shutil, sys, time, re, mimetypes
+import json, uuid, shutil, sys, time, re, mimetypes, os
 from .libreoffice import LibreOfficeError, libreoffice_status, render_pdf
 
 ROOT=Path(__file__).resolve().parents[2]
-STORAGE=ROOT/"backend"/"storage"
+STORAGE=Path(os.getenv("TENDER_STORAGE_DIR") or (ROOT/"temp"))
 JOBS=STORAGE/"jobs"
 JOBS.mkdir(parents=True,exist_ok=True)
+MAX_JOBS=10
 app=FastAPI(title="Tender Integrity Workbench",version="13.0.0")
 app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173","http://127.0.0.1:5173"],allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
 MAX_FILE=300*1024*1024
 ALLOWED={".docx",".xlsx"}
 CANCELLED=set()
+ACTIVE_JOBS=set()
 
 class JobCancelled(Exception):
     pass
@@ -78,9 +80,65 @@ def validate_job_id(job_id:str):
 def create_smart_job():
     return {"job_id": uuid.uuid4().hex[:12]}
 
+
+def _job_activity(state,folder):
+    ts=state.get("finished_at") or state.get("updated_at") or state.get("created_at")
+    if ts is not None:
+        try:
+            return float(ts)
+        except (TypeError,ValueError):
+            pass
+    for path in (folder/"state.json",folder):
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            continue
+    return 0.0
+
+
+def cleanup_extra_jobs():
+    removed=[]
+    if not JOBS.exists():
+        return removed
+    completed=[]
+    for folder in JOBS.iterdir():
+        if not folder.is_dir() or folder.name in ACTIVE_JOBS:
+            continue
+        state={}
+        state_path=folder/"state.json"
+        if state_path.is_file():
+            try:
+                state=json.loads(state_path.read_text(encoding="utf-8"))
+            except Exception:
+                state={}
+        if state.get("status")!="completed":
+            shutil.rmtree(folder,ignore_errors=True)
+            CANCELLED.discard(folder.name)
+            removed.append(folder.name)
+            continue
+        completed.append((_job_activity(state,folder),folder.name,folder))
+    completed.sort(key=lambda item:(item[0],item[1]),reverse=True)
+    for _activity,name,folder in completed[MAX_JOBS:]:
+        shutil.rmtree(folder,ignore_errors=True)
+        CANCELLED.discard(name)
+        removed.append(name)
+    return removed
+
+
+@app.on_event("startup")
+def on_startup():
+    try:
+        cleanup_extra_jobs()
+    except Exception:
+        pass
+
 @app.get("/api/smart/recent-jobs")
-def get_recent_jobs(limit:int=3):
-    limit=max(1,min(20,limit))
+def get_recent_jobs(limit:int=10):
+    limit=max(1,min(50,limit))
+    try:
+        cleanup_extra_jobs()
+    except Exception:
+        pass
     items=[]
     if JOBS.exists():
         for folder in JOBS.iterdir():
@@ -109,6 +167,19 @@ def get_recent_jobs(limit:int=3):
             })
     items.sort(key=lambda item: item["finished_at"] or 0, reverse=True)
     return {"items": items[:limit]}
+
+
+@app.delete("/api/smart/jobs/{job_id}")
+def delete_smart_job(job_id:str):
+    validate_job_id(job_id)
+    folder=JOBS/job_id
+    if not folder.is_dir():
+        raise HTTPException(404,"任务不存在")
+    if job_id in ACTIVE_JOBS:
+        raise HTTPException(409,"任务正在检测，请先停止检测")
+    CANCELLED.discard(job_id)
+    shutil.rmtree(folder,ignore_errors=True)
+    return {"ok":True}
 
 
 @app.post("/api/smart/jobs/{job_id}/cancel")
@@ -287,6 +358,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
     if folder.exists():
         raise HTTPException(409,"任务 ID 已存在，请重试")
     folder.mkdir(parents=True,exist_ok=False)
+    ACTIVE_JOBS.add(job_id)
     started=time.time()
     try:
         tender_path=folder/"tender.docx"
@@ -334,6 +406,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
         raise HTTPException(500,f"智能比对失败：{e}")
     finally:
         CANCELLED.discard(job_id)
+        ACTIVE_JOBS.discard(job_id)
 
 
 @app.post("/api/smart/excel-detect")
@@ -351,6 +424,7 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
     if folder.exists():
         raise HTTPException(409,"任务 ID 已存在，请重试")
     folder.mkdir(parents=True,exist_ok=False)
+    ACTIVE_JOBS.add(job_id)
     started=time.time()
     try:
         tender_path=folder/"tender.xlsx"
@@ -397,6 +471,7 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
         raise HTTPException(500,f"智能比对失败：{e}")
     finally:
         CANCELLED.discard(job_id)
+        ACTIVE_JOBS.discard(job_id)
 
 
 @app.get("/api/smart/asset/{job_id}/{which}/{filename}")
