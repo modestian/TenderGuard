@@ -272,6 +272,7 @@ footer{text-align:center;padding:24px 0 28px;line-height:1.6}
 .chev{color:var(--text-3);font-size:12px;width:12px;text-align:center}
 .sec-body{border-top:1px solid var(--border);padding:12px 14px 14px}
 .sec-finding{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:4px;font-size:12px;margin-bottom:7px;line-height:1.55}
+.sec-finding.inline{margin:7px 0 0}
 .sec-finding.critical{background:rgba(192,86,79,.07)}
 .sec-finding.manual_review{background:rgba(168,121,47,.08)}
 .sec-finding.info{background:rgba(75,127,181,.07)}

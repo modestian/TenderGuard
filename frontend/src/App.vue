@@ -850,6 +850,14 @@ const filterCounts=computed(()=>{
 });
 const filters=[{key:"all",label:"全部"},{key:"critical",label:"严重风险"},{key:"review",label:"人工复核"},{key:"filled",label:"已填写"},{key:"unchanged",label:"未改动"},{key:"extra",label:"模板外新增"},{key:"missing",label:"章节缺失"}];
 function toggleSection(id:string){expanded[id]=!expanded[id];}
+function isFormatFinding(f:any){return f.rule_id==="FORMAT_OR_LAYOUT_CHANGED"&&!!f.detail?.changes;}
+function hasRowPosition(sec:any,f:any){
+ const ri=f.row_index;
+ return Number.isInteger(ri)&&ri>=0&&ri<(sec.rows?.length||0);
+}
+function findingsAtRow(sec:any,ri:number){
+ return (sec.findings||[]).map((f:any,index:number)=>({f,index})).filter(({f}:any)=>!isFormatFinding(f)&&f.row_index===ri);
+}
 function gotoSection(id:string,rowIndex?:number){
  expanded[id]=true;sectionFilter.value="all";
  activeView.value="risks";
@@ -1340,9 +1348,9 @@ function assetUrl(url:string){return url;}
       </div>
       <div v-if="expanded[sec.id]" class="sec-body">
        <template v-for="(f,j) in sec.findings" :key="j">
-       <FormatChanges v-if="f.rule_id==='FORMAT_OR_LAYOUT_CHANGED'&&f.detail?.changes" :finding="f" :has-preview="hasPreview"
+       <FormatChanges v-if="isFormatFinding(f)" :finding="f" :has-preview="hasPreview"
         @locate="gotoSection(sec.id,$event)" @preview="previewRisk(sec.id,j)"/>
-       <div v-else class="sec-finding" :class="f.severity" @click="hasPreview&&previewRisk(sec.id,j)">
+       <div v-else-if="!hasRowPosition(sec,f)" class="sec-finding" :class="f.severity" @click="hasPreview&&previewRisk(sec.id,j)">
         <button v-if="hasPreview" class="open-page">查看原页</button>
         <el-tag size="small" :type="sevType[f.severity]">{{sevLabel[f.severity]||cnStatus(f.severity)}}</el-tag>
         <span>{{f.message}}</span>
@@ -1414,6 +1422,14 @@ function assetUrl(url:string){return url;}
            <span v-else class="empty">（我方无）</span>
           </div>
          </div>
+         <template v-for="item in findingsAtRow(sec,ri)" :key="'row-finding-'+item.index">
+          <div class="sec-finding inline" :class="item.f.severity" @click="hasPreview&&previewRisk(sec.id,item.index)">
+           <button v-if="hasPreview" class="open-page">查看原页</button>
+           <el-tag size="small" :type="sevType[item.f.severity]">{{sevLabel[item.f.severity]||cnStatus(item.f.severity)}}</el-tag>
+           <span>{{item.f.message}}</span>
+           <code>{{ruleText(item.f.rule_id)}}</code>
+          </div>
+         </template>
         </div>
        </div>
        <div v-else class="clean">该{{isExcel?"工作表":"章节"}}未提取到可比对内容。</div>
