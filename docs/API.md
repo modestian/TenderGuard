@@ -21,16 +21,20 @@
 | `POST /api/auth/logout` | 退出登录并清除会话 Cookie |
 | `POST /api/smart/jobs` | 创建任务 ID，用于后续轮询进度 |
 | `GET /api/smart/jobs/{job_id}` | 查询任务状态、阶段、进度、耗时与错误 |
-| `GET /api/smart/recent-jobs` | 查询当前账号最近检测任务摘要，默认最多 10 条已完成任务；检测中的任务优先显示且不占用 10 条名额。存在运行中任务时暂不清理最早记录，结束后查询会清理至最近 10 条 |
+| `GET /api/smart/recent-jobs` | 查询当前账号最近检测任务摘要，默认最多 10 条已完成任务；检测中的任务优先显示且不占用 10 条名额。存在运行中任务时暂不清理最早记录，结束后查询会清理至最近 10 条。已完成记录按最近一次完成或复用时间排序，返回 `last_used_at` |
 | `POST /api/smart/jobs/{job_id}/redetect` | 复用已完成任务保存的原文件创建新任务重新检测，可带 `?trial=true`；原任务保持不变 |
 | `DELETE /api/smart/jobs/{job_id}` | 删除指定任务的本地文件与报告；运行中的任务返回 409 |
-| `POST /api/smart/word-detect` | Word 智能检测。表单字段 `tender_file`、一个或多个 `bid_file`，可选 `trial=true`、`job_id` |
-| `POST /api/smart/excel-detect` | Excel 智能检测。表单字段 `tender_file`、`bid_file`，可选 `trial=true`、`job_id` |
+| `POST /api/smart/word-detect` | Word 智能检测。表单字段 `tender_file`、一个或多个 `bid_file`，可选 `trial=true`、`job_id`。若同账号已有文件名、内容哈希与页面对照配置完全一致的已完成任务，直接复用并返回 `reused: true` 与原任务 ID |
+| `POST /api/smart/excel-detect` | Excel 智能检测。表单字段 `tender_file`、`bid_file`，可选 `trial=true`、`job_id`。重复上传判定同 Word，命中时返回 `reused: true` 与原任务 ID |
 | `GET /api/smart/report/{job_id}` / `GET /api/smart/report/{job_id}/html` | 结构检测 JSON / HTML 报告。加 `?trial=true` 获取页面对照报告 |
 | `GET /api/smart/asset/{job_id}/{which}/{filename}` | 结构检测中的对齐图片资源 |
 | `GET /api/smart/trial/asset/{job_id}/{which}/{filename}` | 页面对照中的页面图片资源 |
 | `GET /api/smart/page/{job_id}/{document}/{number}.png` | 页面对照页面图。`document` 0 为模板、1 起为投标分册，页码从 1 开始 |
 | `GET /api/tools/libreoffice/status` | 检测本机 LibreOffice 是否可用及路径 |
+
+## 重复上传复用
+
+检测接口完成上传并计算每个文件的 SHA-256 后，会在当前账号的已完成历史中查找同类型（DOCX/XLSX）、同一组文件名、内容哈希完全一致且 `trial` 页面对照配置相同的任务；请求启用页面对照时还要求原任务已成功生成页面对照报告。命中后不再重新解析或渲染，删除本次新建的空任务目录，返回 `{"job_id": 原任务ID, "status": ..., "result": 原报告, "reused": true}`（启用页面对照时附带原 `trial_result`），同时刷新原任务的 `last_used_at` 与 `reuse_count`，使其排到检测历史最新位置并在历史清理时优先保留。未命中时按原流程执行。旧版任务缺少 `files_meta` 时按保存的原文件补算哈希并写回状态。
 
 ## 重新检测已有任务
 

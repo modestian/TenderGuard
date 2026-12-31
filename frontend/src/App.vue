@@ -665,6 +665,19 @@ async function startSmartDetect(){
   const {data}=await api.post(endpoint,fd,{timeout:trialEnabled.value?0:600000});
   if(run!==detectRun)return;
   stopProgressPolling();
+  if(data?.reused&&data.job_id){
+   const reusedId=String(data.job_id);
+   if(smartJobId.value&&smartJobId.value!==jobId&&smartJobId.value!==reusedId){
+    smartNotice.value="检测完成，已复用相同文件与配置的历史结果，可在检测历史中查看。";
+    return;
+   }
+   detectJobId.value="";
+   setJobParam(reusedId);
+   smartNotice.value="检测到相同的文件与配置，已直接复用历史检测结果。";
+   await applyJobResult(reusedId,data.result);
+   await loadRecentJobs();
+   return;
+  }
   if(smartJobId.value&&smartJobId.value!==data.job_id){
    smartNotice.value=data.result?.error?"检测未完成："+data.result.error:"检测完成，结果已保存到检测历史。";
    return;
@@ -1085,8 +1098,9 @@ function assetUrl(url:string){return url;}
        <em v-if="job.summary?.critical" class="crit">严重 {{job.summary.critical}}</em>
        <em v-if="job.summary?.manual_review" class="warn">复核 {{job.summary.manual_review}}</em>
        <small v-if="job.has_trial" class="trial">含页面对照</small>
+       <small v-if="job.last_used_at" class="trial">最近复用</small>
        <time v-if="job.status==='running'" class="running" :title="`${job.message||'正在检测…'}${Number(job.progress)>0?' '+job.progress+'%':''}`">{{job.message||"正在检测…"}}<template v-if="Number(job.progress)>0"> {{job.progress}}%</template></time>
-       <time v-else>{{formatTime(job.finished_at)}}</time>
+       <time v-else :title="job.last_used_at?`完成时间 ${formatTime(job.finished_at)}；最近复用 ${formatTime(job.last_used_at)}`:`完成时间 ${formatTime(job.finished_at)}`">{{formatTime(job.last_used_at||job.finished_at)}}</time>
       </span>
      </button>
      <div class="history-actions">

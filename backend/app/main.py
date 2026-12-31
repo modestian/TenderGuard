@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from typing import List
 from pydantic import BaseModel
-import json, uuid, shutil, sys, time, re, mimetypes, os
+import json, uuid, shutil, sys, time, re, mimetypes, os, hashlib, threading
 from . import auth
 from .libreoffice import LibreOfficeError, libreoffice_status, render_pdf
 
@@ -22,6 +22,7 @@ MAX_FILE=300*1024*1024
 ALLOWED={".docx",".xlsx"}
 CANCELLED=set()
 ACTIVE_JOBS=set()
+JOBS_LOCK=threading.RLock()
 
 class JobCancelled(Exception):
     pass
@@ -81,6 +82,7 @@ async def save_upload(upload, destination):
     if suffix not in ALLOWED: raise HTTPException(400,f"不支持的文件类型：{suffix}")
     destination.parent.mkdir(parents=True,exist_ok=True)
     size=0
+    digest=hashlib.sha256()
     with destination.open("wb") as out:
         while True:
             chunk=await upload.read(1024*1024)
@@ -89,11 +91,12 @@ async def save_upload(upload, destination):
             if size>MAX_FILE:
                 out.close(); destination.unlink(missing_ok=True)
                 raise HTTPException(413,"单个文件不能超过300MB")
+            digest.update(chunk)
             out.write(chunk)
     if size==0:
         destination.unlink(missing_ok=True)
         raise HTTPException(400,"不能上传空文件")
-    return size
+    return size, digest.hexdigest()
 
 @app.get("/api/health")
 def health():
@@ -147,12 +150,17 @@ def create_smart_job(user:dict=Depends(current_user)):
 
 
 def _job_activity(state,folder):
-    ts=state.get("finished_at") or state.get("updated_at") or state.get("created_at")
-    if ts is not None:
+    timestamps=[]
+    for key in ("finished_at","last_used_at","updated_at","created_at"):
+        value=state.get(key)
+        if value is None:
+            continue
         try:
-            return float(ts)
+            timestamps.append(float(value))
         except (TypeError,ValueError):
             pass
+    if timestamps:
+        return max(timestamps)
     for path in (folder/"state.json",folder):
         try:
             return path.stat().st_mtime
@@ -162,39 +170,40 @@ def _job_activity(state,folder):
 
 
 def cleanup_extra_jobs(tenant_id):
-    removed=[]
-    root=JOBS/tenant_id
-    if not root.exists():
-        return removed
-    completed=[]
-    active_present=False
-    for folder in root.iterdir():
-        if not folder.is_dir():
-            continue
-        if job_key(tenant_id,folder.name) in ACTIVE_JOBS:
-            active_present=True
-            continue
-        state={}
-        state_path=folder/"state.json"
-        if state_path.is_file():
-            try:
-                state=json.loads(state_path.read_text(encoding="utf-8"))
-            except Exception:
-                state={}
-        if state.get("status")!="completed":
+    with JOBS_LOCK:
+        removed=[]
+        root=JOBS/tenant_id
+        if not root.exists():
+            return removed
+        completed=[]
+        active_present=False
+        for folder in root.iterdir():
+            if not folder.is_dir():
+                continue
+            if job_key(tenant_id,folder.name) in ACTIVE_JOBS:
+                active_present=True
+                continue
+            state={}
+            state_path=folder/"state.json"
+            if state_path.is_file():
+                try:
+                    state=json.loads(state_path.read_text(encoding="utf-8"))
+                except Exception:
+                    state={}
+            if state.get("status")!="completed":
+                shutil.rmtree(folder,ignore_errors=True)
+                CANCELLED.discard(job_key(tenant_id,folder.name))
+                removed.append(folder.name)
+                continue
+            completed.append((_job_activity(state,folder),folder.name,folder))
+        completed.sort(key=lambda item:(item[0],item[1]),reverse=True)
+        if active_present:
+            return removed
+        for _activity,name,folder in completed[MAX_JOBS:]:
             shutil.rmtree(folder,ignore_errors=True)
-            CANCELLED.discard(job_key(tenant_id,folder.name))
-            removed.append(folder.name)
-            continue
-        completed.append((_job_activity(state,folder),folder.name,folder))
-    completed.sort(key=lambda item:(item[0],item[1]),reverse=True)
-    if active_present:
+            CANCELLED.discard(job_key(tenant_id,name))
+            removed.append(name)
         return removed
-    for _activity,name,folder in completed[MAX_JOBS:]:
-        shutil.rmtree(folder,ignore_errors=True)
-        CANCELLED.discard(job_key(tenant_id,name))
-        removed.append(name)
-    return removed
 
 
 @app.on_event("startup")
@@ -250,9 +259,10 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
         if status!="completed" or not (folder/"smart_report.json").is_file():
             continue
         finished=state.get("finished_at") or state.get("updated_at") or state_path.stat().st_mtime
+        activity=_job_activity(state,folder)
         bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
         ext=Path(state.get("tender_file") or "").suffix.lower()
-        completed_items.append((float(finished),{
+        completed_items.append((activity,{
             "job_id": state.get("job_id") or folder.name,
             "tender_file": state.get("tender_file") or "",
             "bid_file": state.get("bid_file") or "、".join(bid_files),
@@ -261,12 +271,13 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
             "summary": state.get("summary") or {},
             "started_at": float(state.get("started_at") or finished),
             "finished_at": float(finished),
+            "last_used_at": float(state.get("last_used_at") or 0),
             "has_trial": (folder/"trial"/"smart_report.json").is_file(),
             "kind": "excel" if ext==".xlsx" else "docx",
         }))
     running_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
     completed_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
-    items=[item for _activity,item in running_items]+[item for _finished,item in completed_items[:limit]]
+    items=[item for _activity,item in running_items]+[item for _activity,item in completed_items[:limit]]
     return {"items": items}
 
 
@@ -275,13 +286,14 @@ def delete_smart_job(job_id:str,user:dict=Depends(current_user)):
     tenant_id=user["id"]
     validate_job_id(job_id)
     folder=job_dir(tenant_id,job_id)
-    if not folder.is_dir():
-        raise HTTPException(404,"任务不存在")
-    key=job_key(tenant_id,job_id)
-    if key in ACTIVE_JOBS:
-        raise HTTPException(409,"任务正在检测，请先停止检测")
-    CANCELLED.discard(key)
-    shutil.rmtree(folder,ignore_errors=True)
+    with JOBS_LOCK:
+        if not folder.is_dir():
+            raise HTTPException(404,"任务不存在")
+        key=job_key(tenant_id,job_id)
+        if key in ACTIVE_JOBS:
+            raise HTTPException(409,"任务正在检测，请先停止检测")
+        CANCELLED.discard(key)
+        shutil.rmtree(folder,ignore_errors=True)
     return {"ok":True}
 
 
@@ -463,6 +475,111 @@ def resolve_job_sources(folder, state):
     return paths,names
 
 
+def _file_sha256(path):
+    digest=hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024*1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _source_meta(pairs):
+    meta=[]
+    for role,name,digest in pairs:
+        clean=Path(str(name or "").replace("\\","/")).name
+        meta.append({"role":role,"name":clean,"sha256":digest})
+    return meta
+
+
+def _job_kind(state):
+    return "xlsx" if Path(state.get("tender_file") or "").suffix.lower()==".xlsx" else "docx"
+
+
+def _job_trial(state,folder):
+    if "trial" in state:
+        return bool(state.get("trial"))
+    return (folder/"trial"/"smart_report.json").is_file()
+
+
+def _job_files_meta(folder,state):
+    meta=state.get("files_meta")
+    if isinstance(meta,list) and meta:
+        return meta
+    paths,names=resolve_job_sources(folder,state)
+    meta=_source_meta([("tender" if index==0 else "bid",name,_file_sha256(path))
+                       for index,(path,name) in enumerate(zip(paths,names))])
+    state["files_meta"]=meta
+    tmp=folder/"state.json.tmp"
+    tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2),encoding="utf-8")
+    tmp.replace(folder/"state.json")
+    return meta
+
+
+def find_reusable_job(tenant_id,kind,trial,meta):
+    if not meta:
+        return None
+    root=JOBS/tenant_id
+    if not root.exists():
+        return None
+    best=None
+    for folder in root.iterdir():
+        if not folder.is_dir():
+            continue
+        if job_key(tenant_id,folder.name) in ACTIVE_JOBS:
+            continue
+        state_path=folder/"state.json"
+        if not state_path.is_file():
+            continue
+        try:
+            state=json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if state.get("status")!="completed" or not (folder/"smart_report.json").is_file():
+            continue
+        if _job_kind(state)!=kind:
+            continue
+        if _job_trial(state,folder)!=bool(trial):
+            continue
+        if trial and not (folder/"trial"/"smart_report.json").is_file():
+            continue
+        try:
+            existing=_job_files_meta(folder,state)
+        except Exception:
+            continue
+        if existing!=meta:
+            continue
+        activity=_job_activity(state,folder)
+        if best is None or activity>best[0]:
+            best=(activity,folder.name,state,folder)
+    return best
+
+
+def reuse_existing_job(tenant_id,kind,trial,meta):
+    with JOBS_LOCK:
+        found=find_reusable_job(tenant_id,kind,trial,meta)
+        if not found:
+            return None
+        _activity,job_id,state,folder=found
+        result=json.loads((folder/"smart_report.json").read_text(encoding="utf-8"))
+        visual=None
+        if trial:
+            visual=json.loads((folder/"trial"/"smart_report.json").read_text(encoding="utf-8"))
+        state["last_used_at"]=time.time()
+        state["reuse_count"]=int(state.get("reuse_count") or 0)+1
+        write_state(tenant_id,job_id,state)
+    return {"job_id":job_id,"result":result,"visual":visual}
+
+
+def reuse_payload(reuse):
+    job_id=reuse["job_id"]
+    result=reuse["result"]
+    payload={"job_id":job_id,"status":result.get("status") or "review_required","result":result,"reused":True,
+             "report_url":f"/api/smart/report/{job_id}","html_url":f"/api/smart/report/{job_id}/html"}
+    if reuse["visual"] is not None:
+        payload["trial_result"]=reuse["visual"]
+    return payload
+
+
 def run_redetect_job(tenant_id, job_id, source_paths, filenames, trial):
     folder=job_dir(tenant_id,job_id)
     key=job_key(tenant_id,job_id)
@@ -595,11 +712,18 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
             "message":"正在上传文件…","files":1+len(paths),
             "tender_file":tender_file.filename,"bid_file":"、".join(names),"bid_files":names,
             "started_at":started,"updated_at":started,"created_at":started})
-        await save_upload(tender_file,tender_path)
+        _,tender_digest=await save_upload(tender_file,tender_path)
+        bid_digests=[]
         for index,(upload,path) in enumerate(zip(bid_file,paths),1):
             report_progress(tenant_id,job_id,4+6*index/len(paths),f"正在上传投标分册（{index}/{len(paths)}）…","uploading")
-            await save_upload(upload,path)
+            _,bid_digest=await save_upload(upload,path)
+            bid_digests.append(bid_digest)
         check_cancelled(tenant_id,job_id)
+        meta=_source_meta([("tender",tender_file.filename,tender_digest),*[("bid",name,digest) for name,digest in zip(names,bid_digests)]])
+        reuse=reuse_existing_job(tenant_id,"docx",bool(trial),meta)
+        if reuse:
+            shutil.rmtree(folder,ignore_errors=True)
+            return reuse_payload(reuse)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, tenant_id, job_id, [tender_path, *paths], [tender_file.filename, *names], trial)
         finished=time.time()
@@ -609,6 +733,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
             "manual_review":result["summary"]["manual_review"],
             "tender_file":tender_file.filename,
             "bid_file":"、".join(names),"bid_files":names,
+            "files_meta":meta,"trial":bool(trial),
             "started_at":started,"updated_at":finished,"created_at":started,"finished_at":finished})
         return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
@@ -663,10 +788,15 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
             "message":"正在上传文件…","files":2,
             "tender_file":tender_file.filename,"bid_file":bid_file.filename,
             "started_at":started,"updated_at":started,"created_at":started})
-        await save_upload(tender_file,tender_path)
+        _,tender_digest=await save_upload(tender_file,tender_path)
         report_progress(tenant_id,job_id,5,"正在上传投标工作簿…","uploading")
-        await save_upload(bid_file,bid_path)
+        _,bid_digest=await save_upload(bid_file,bid_path)
         check_cancelled(tenant_id,job_id)
+        meta=_source_meta([("tender",tender_file.filename,tender_digest),("bid",bid_file.filename,bid_digest)])
+        reuse=reuse_existing_job(tenant_id,"xlsx",bool(trial),meta)
+        if reuse:
+            shutil.rmtree(folder,ignore_errors=True)
+            return reuse_payload(reuse)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, tenant_id, job_id, [tender_path, bid_path], [tender_file.filename, bid_file.filename], trial)
         finished=time.time()
@@ -675,7 +805,8 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
             "summary":result["summary"],"critical":result["summary"]["critical"],
             "manual_review":result["summary"]["manual_review"],
             "tender_file":tender_file.filename,
-            "bid_file":bid_file.filename,"started_at":started,"updated_at":finished,
+            "bid_file":bid_file.filename,"files_meta":meta,"trial":bool(trial),
+            "started_at":started,"updated_at":finished,
             "created_at":started,"finished_at":finished})
         return {"job_id":job_id,"status":result["status"],"result":result, **({"trial_result": visual} if visual else {}),
                 "report_url":f"/api/smart/report/{job_id}",
