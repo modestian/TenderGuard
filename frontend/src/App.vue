@@ -476,6 +476,30 @@ async function deleteRecentJobs(ids:string[]){
   await loadRecentJobs();
  }
 }
+async function renameRecentJob(job:any){
+ if(!job?.job_id||historyBusy.value)return;
+ let value="";
+ try{
+  const res=await ElMessageBox.prompt("输入新的任务名称，留空可恢复显示原招标文件名。","重命名任务",{
+   confirmButtonText:"保存",cancelButtonText:"取消",
+   inputValue:job.name||"",
+   inputPlaceholder:job.tender_file||"任务名称",
+   inputValidator:(v:string)=>{const t=(v||"").trim();return t.length>80?"名称不能超过 80 个字符":true;}
+  });
+  value=String(res.value||"").trim();
+ }catch{return;}
+ historyBusy.value=true;
+ try{
+  await api.post(`/smart/jobs/${job.job_id}/rename`,{name:value},{timeout:10000});
+  await loadRecentJobs(true);
+  smartNotice.value=value?`任务已重命名为「${value}」。`:"已恢复显示原招标文件名。";
+ }catch(e:any){
+  const detail=e?.response?.data?.detail;
+  smartNotice.value="重命名失败："+(typeof detail==="string"?detail:e.message||"请稍后重试");
+ }finally{
+  historyBusy.value=false;
+ }
+}
 function deleteRecentJob(job:any){return deleteRecentJobs([job.job_id]);}
 function deleteSelectedJobs(){return deleteRecentJobs([...selectedJobIds.value]);}
 async function openRecent(job:any){
@@ -1139,7 +1163,7 @@ function assetUrl(url:string){return url;}
     <div v-for="job in recentJobs" :key="job.job_id" class="history-item" :class="{active:job.job_id===smartJobId}">
      <input type="checkbox" class="history-select" :aria-label="'选择'+job.job_id" :checked="selectedJobIds.includes(job.job_id)" :disabled="historyBusy||isRunningJob(job)" @change="toggleJobSelect(job.job_id,($event.target as HTMLInputElement).checked)">
      <button type="button" class="history-open" :disabled="reportBusy" @click="openRecent(job)">
-      <b :title="job.tender_file">{{job.tender_file}}</b>
+      <b :title="job.name?`${job.name}（原文件：${job.tender_file}）`:job.tender_file">{{job.name||job.tender_file}}</b>
       <span :title="job.bid_file">↔ {{job.bid_file}}</span>
       <span class="history-meta">
        <el-tag size="small" :type="statusMeta[job.status]?.type">{{statusMeta[job.status]?.label||cnStatus(job.status)}}</el-tag>
@@ -1152,6 +1176,7 @@ function assetUrl(url:string){return url;}
       </span>
      </button>
      <div class="history-actions">
+      <button type="button" class="history-rename" :disabled="historyBusy" title="重命名这条检测任务" @click="renameRecentJob(job)">重命名</button>
       <button type="button" class="history-redetect" :disabled="smartBusy||historyBusy||isRunningJob(job)" :title="job.status==='cancelled'?'沿用该任务已保存的原文件继续检测，不新增记录':'复用该任务的原文件重新检测'" @click="job.status==='cancelled'?continueStoppedJob(job):openRedetect(job)">{{job.status==='cancelled'?'继续':'重检'}}</button>
       <button type="button" class="history-del" :disabled="smartBusy||historyBusy||isRunningJob(job)" title="删除这条记录" @click="deleteRecentJob(job)">删除</button>
      </div>

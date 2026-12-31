@@ -32,6 +32,9 @@ class AuthPayload(BaseModel):
     username:str
     password:str
 
+class RenamePayload(BaseModel):
+    name:str=""
+
 def current_user(request:Request):
     user=auth.get_session_user(AUTH_DB,request.cookies.get(auth.COOKIE_NAME))
     if not user:
@@ -64,6 +67,13 @@ def read_state(tenant_id,job_id):
 
 def write_state(tenant_id,job_id,state):
     p=job_dir(tenant_id,job_id)/"state.json"
+    if "name" not in state and p.is_file():
+        try:
+            previous=json.loads(p.read_text(encoding="utf-8"))
+            if previous.get("name"):
+                state={**state,"name":previous.get("name")}
+        except Exception:
+            pass
     tmp=p.with_name("state.json.tmp")
     tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2),encoding="utf-8")
     tmp.replace(p)
@@ -300,6 +310,7 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
             ext=Path(state.get("tender_file") or "").suffix.lower()
             running_items.append((activity,{
                 "job_id": state.get("job_id") or folder.name,
+                "name": state.get("name") or "",
                 "tender_file": state.get("tender_file") or "",
                 "bid_file": state.get("bid_file") or "、".join(bid_files),
                 "bid_files": bid_files,
@@ -321,6 +332,7 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
             ext=Path(state.get("tender_file") or "").suffix.lower()
             completed_items.append((activity,{
                 "job_id": state.get("job_id") or folder.name,
+                "name": state.get("name") or "",
                 "tender_file": state.get("tender_file") or "",
                 "bid_file": state.get("bid_file") or "、".join(bid_files),
                 "bid_files": bid_files,
@@ -343,6 +355,7 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
         ext=Path(state.get("tender_file") or "").suffix.lower()
         completed_items.append((activity,{
             "job_id": state.get("job_id") or folder.name,
+            "name": state.get("name") or "",
             "tender_file": state.get("tender_file") or "",
             "bid_file": state.get("bid_file") or "、".join(bid_files),
             "bid_files": bid_files,
@@ -365,6 +378,29 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
         seen.add(item["job_id"])
         items.append(item)
     return {"items": items}
+
+
+@app.post("/api/smart/jobs/{job_id}/rename")
+def rename_smart_job(job_id:str,payload:RenamePayload,user:dict=Depends(current_user)):
+    tenant_id=user["id"]
+    validate_job_id(job_id)
+    clean=re.sub(r"\s+"," ",payload.name or "").strip()
+    if len(clean)>80:
+        raise HTTPException(400,"任务名称不能超过 80 个字符")
+    folder=job_dir(tenant_id,job_id)
+    with JOBS_LOCK:
+        if not folder.is_dir():
+            raise HTTPException(404,"任务不存在")
+        state_path=folder/"state.json"
+        if not state_path.is_file():
+            raise HTTPException(404,"任务状态不存在")
+        try:
+            state=json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            raise HTTPException(404,"任务状态无法读取")
+        state["name"]=clean
+        write_state(tenant_id,job_id,state)
+    return {"ok":True,"job_id":job_id,"name":clean}
 
 
 @app.delete("/api/smart/jobs/{job_id}")

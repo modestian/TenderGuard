@@ -206,6 +206,25 @@ class RedetectApiTests(unittest.TestCase):
         self.assertTrue((source / "smart_report.json").is_file())
         self.assertNotIn((self.tenant_id, new_id), main.ACTIVE_JOBS)
 
+    def test_rename_job_persists_custom_name_and_clears(self):
+        folder = self.make_job("abababababab", "docx")
+        response = self.client.post("/api/smart/jobs/abababababab/rename", json={"name": "  项目A   汇报  "})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["name"], "项目A 汇报")
+        items = self.client.get("/api/smart/recent-jobs").json()["items"]
+        self.assertEqual(items[0]["name"], "项目A 汇报")
+        state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["name"], "项目A 汇报")
+        main.write_state(self.tenant_id, "abababababab", {k: v for k, v in state.items() if k != "name"})
+        self.assertEqual(json.loads((folder / "state.json").read_text(encoding="utf-8"))["name"], "项目A 汇报")
+        response = self.client.post("/api/smart/jobs/abababababab/rename", json={"name": ""})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["name"], "")
+        self.assertEqual(self.client.get("/api/smart/recent-jobs").json()["items"][0]["name"], "")
+        self.assertEqual(self.client.post("/api/smart/jobs/abababababab/rename", json={"name": "x" * 81}).status_code, 400)
+        self.assertEqual(self.client.post("/api/smart/jobs/000000000000/rename", json={"name": "x"}).status_code, 404)
+        self.assertEqual(self.client.post("/api/smart/jobs/not-a-job/rename", json={"name": "x"}).status_code, 400)
+
     def test_redetect_excel_end_to_end(self):
         from openpyxl import Workbook
         files = {}

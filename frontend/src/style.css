@@ -77,9 +77,9 @@ button{color:inherit}
 .history-meta time{color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .history-meta time.running{color:var(--blue);max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .history-actions{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:2px;margin-top:1px}
-.history-redetect,.history-del{flex:0 0 auto;border:0;background:none;color:var(--text-3);font-size:12px;cursor:pointer;padding:2px 3px}
-.history-redetect:hover:enabled{color:var(--blue);text-decoration:underline}
-.history-redetect:disabled{opacity:.45;cursor:default}
+.history-redetect,.history-del,.history-rename{flex:0 0 auto;border:0;background:none;color:var(--text-3);font-size:12px;cursor:pointer;padding:2px 3px}
+.history-redetect:hover:enabled,.history-rename:hover:enabled{color:var(--blue);text-decoration:underline}
+.history-redetect:disabled,.history-rename:disabled{opacity:.45;cursor:default}
 .history-del:hover:enabled{color:#a8443d;text-decoration:underline}
 .redetect-dialog p{margin:0 0 12px;color:var(--text-2);line-height:1.7}
 .redetect-files{display:flex;flex-direction:column;gap:6px;margin:0 0 14px;padding:10px 12px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}
