@@ -981,15 +981,15 @@ table.xlsrow td.xreview{background:#fbf6e9;border-color:#d9c49a}
         label = {'critical': '严重', 'manual_review': '复核', 'info': '提示'}.get(sev, sev)
         rule_label = _EXCEL_RULE_LABELS.get(f.get('rule_id', ''), '规则核对')
         out.append(f"<div class='finding'><span class='tag {_badge_class(sev)}'>{label}</span>"
-                   f"<b>{e(str(f.get('section_title', '')))}</b> · {e(rule_label)}<br>{e(str(f.get('message', '')))}</div>")
+                   f"<b>{e(str(f.get('section_title', '')))}</b>（{e(rule_label)}）<br>{e(str(f.get('message', '')))}</div>")
     out.append('</div>')
     out.append("<h2 class='list-title'>工作表可视化对比</h2>")
     for sec in result['sections']:
         sev_cls = {'critical': 'crit', 'review': 'warn', 'filled': 'info', 'extra': 'warn', 'missing': 'crit'}.get(sec['status'], 'info')
         out.append(f"<details class='sec' {'open' if sec['status'] in ('critical', 'missing') else ''}><summary>"
-                   f"{sec['index']:02d} · {e(sec['title'])} "
+                   f"{sec['index']:02d} {e(sec['title'])} "
                    f"<span class='tag {sev_cls}' style='float:right'>{e(sec['status_label'])}</span>"
-                   f"<span class='right'>模板 {sec['template_blocks']} 格 / 我方 {sec['bid_blocks']} 格 · 填写 {sec['fill_count']} 处</span></summary>")
+                   f"<span class='right'>模板 {sec['template_blocks']} 格，我方 {sec['bid_blocks']} 格，填写 {sec['fill_count']} 处</span></summary>")
         for f in sec.get('findings', []):
             sev = f.get('severity', 'info')
             out.append(f"<div class='finding' style='margin:0 14px'><span class='tag {_badge_class(sev)}'>{e({'critical':'严重','manual_review':'复核','info':'提示'}.get(sev,'提示'))}</span>{e(f.get('message',''))}</div>")

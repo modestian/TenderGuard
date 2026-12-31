@@ -41,7 +41,7 @@ function turn(i:number,n:number){
    <div v-if="current" class="pager">
     <button :disabled="index===0" @click="index--">上一项</button>
     <select v-model="index" aria-label="章节与风险">
-     <option v-for="(l,n) in links" :key="n" :value="n">{{n+1}} · {{l.title}} {{l.message}}</option>
+     <option v-for="(l,n) in links" :key="n" :value="n">{{n+1}}. {{l.title}} {{l.message}}</option>
     </select>
     <button :disabled="index===links.length-1" @click="index++">下一项</button>
     <button @click="reset">重新定位</button>

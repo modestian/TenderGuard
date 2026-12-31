@@ -116,12 +116,12 @@ def render_html(report):
         for key, label in (("left", "模板"), ("right", "投标")):
             ref = link[key]
             if not ref:
-                out.append(f"<p>{label} · 无对应章节</p>")
+                out.append(f"<p>{label}：无对应章节</p>")
                 continue
             doc = report["documents"][ref["document"]]
             page = ref["page"]
-            text = f'{label} · {escape(doc["file"])} · {ref["basis"]}'
+            text = f'{label}：{escape(doc["file"])}，{ref["basis"]}'
             if page:
-                text = f'<a href="{escape(doc["url"])}/{page}.png">{text} · 第 {page} 页</a>'
+                text = f'<a href="{escape(doc["url"])}/{page}.png">{text}（第 {page} 页）</a>'
             out.append(f"<p>{text}</p>")
     return "".join(out)

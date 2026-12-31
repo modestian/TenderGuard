@@ -57,7 +57,7 @@ function step(direction:number){
  }
  locate(target)
 }
-function pageName(p:Page|null){return p?p.file+" · 第 "+p.page+" 页":"无配对页面"}
+function pageName(p:Page|null){return p?p.file+"（第 "+p.page+" 页）":"无配对页面"}
 function position([x,y,w,h]:Rect){return {left:x+"%",top:y+"%",width:w+"%",height:h+"%"}}
 function move(i:number){
  index.value=i
@@ -89,7 +89,7 @@ async function locate(f:Finding,fromPage=false){
    <button :disabled="index===0" aria-label="上一组" @click="move(index-1)">‹</button>
    <select aria-label="选择对照页" :value="index" @change="move(Number(($event.target as HTMLSelectElement).value))">
     <option v-for="(p,i) in pairs" :key="p.id" :value="i">
-     {{i+1}} / {{pairs.length}} 组 · {{p.left?.page??"—"}} ↔ {{p.right?.page??"—"}} 页 · {{p.count}} 条
+     {{i+1}} / {{pairs.length}} 组：{{p.left?.page??"—"}} ↔ {{p.right?.page??"—"}} 页，{{p.count}} 条
     </option>
    </select>
    <button :disabled="index>=pairs.length-1" aria-label="下一组" @click="move(index+1)">›</button>
@@ -125,7 +125,7 @@ async function locate(f:Finding,fromPage=false){
        <template v-if="show">
         <template v-for="f in items" :key="f.id">
          <button v-for="(rect,n) in f[side]" :key="n" class="mark" :class="[f.severity,{chosen:selected===f.id}]"
-          :title="f.label+' · '+f.message" :style="position(rect)" @click="locate(f,true)"></button>
+          :title="f.label+'：'+f.message" :style="position(rect)" @click="locate(f,true)"></button>
         </template>
        </template>
       </div>

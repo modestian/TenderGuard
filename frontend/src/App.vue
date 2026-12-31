@@ -1057,7 +1057,7 @@ function assetUrl(url:string){return url;}
  <div class="shell-body">
   <aside id="history-sidebar" class="history-side" :class="{collapsed:!historyOpen}" aria-label="检测历史">
    <div class="history-head">
-    <div><h2>检测历史</h2><small>已完成 {{completedRecentCount}} / 10 条<template v-if="runningRecentCount"> · 检测中 {{runningRecentCount}} 条</template> · 运行中暂不清理最早记录</small></div>
+    <div><h2>检测历史</h2><small>已完成 {{completedRecentCount}} / 10 条<template v-if="runningRecentCount">，检测中 {{runningRecentCount}} 条</template>。运行中暂不清理最早记录</small></div>
     <button type="button" class="history-refresh" :disabled="recentLoading" title="刷新历史记录" @click="loadRecentJobs">刷新</button>
    </div>
    <div class="history-tools">
@@ -1077,7 +1077,7 @@ function assetUrl(url:string){return url;}
        <em v-if="job.summary?.critical" class="crit">严重 {{job.summary.critical}}</em>
        <em v-if="job.summary?.manual_review" class="warn">复核 {{job.summary.manual_review}}</em>
        <small v-if="job.has_trial" class="trial">含页面对照</small>
-       <time v-if="job.status==='running'" class="running" :title="`${job.message||'正在检测…'}${Number(job.progress)>0?' · '+job.progress+'%':''}`">{{job.message||"正在检测…"}}<template v-if="Number(job.progress)>0"> · {{job.progress}}%</template></time>
+       <time v-if="job.status==='running'" class="running" :title="`${job.message||'正在检测…'}${Number(job.progress)>0?' '+job.progress+'%':''}`">{{job.message||"正在检测…"}}<template v-if="Number(job.progress)>0"> {{job.progress}}%</template></time>
        <time v-else>{{formatTime(job.finished_at)}}</time>
       </span>
      </button>
@@ -1114,7 +1114,7 @@ function assetUrl(url:string){return url;}
         <path :d="item.file?'m58 55 4 4 8-9':i?'m59 59 1-4 8-8 3 3-8 8z':'M58 52h12M58 57h8'" stroke="white" stroke-width="2"/>
        </svg>
        <b :title="item.file?.name">{{i && smartBids.length>1 ? "已选 "+smartBids.length+" 份分册" : item.file?.name||item.hint}}</b>
-       <small>{{item.file?fileKind(item.file).toUpperCase()+" · "+fileSize(i?smartBids.reduce((n,f)=>n+f.size,0):item.file.size):"将文件拖到此处，或点击选择"}}</small>
+       <small>{{item.file?fileKind(item.file).toUpperCase()+" "+fileSize(i?smartBids.reduce((n,f)=>n+f.size,0):item.file.size):"将文件拖到此处，或点击选择"}}</small>
        <span class="drop-action"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>{{item.file?(i&&smartBids.length>1?"重新选择":"更换文件"):"选择文件"}}</span>
       </label>
      </div>
@@ -1187,13 +1187,13 @@ function assetUrl(url:string){return url;}
      <template v-for="item in compareWin.items" :key="item.key">
       <div v-if="item.kind==='sec'" class="v-item" :data-vkey="item.key">
        <div :id="'aligned-'+item.sec.id" class="aligned-sec-title" :class="item.sec.status">
-        <span>{{String(item.sec.index).padStart(2,"0")}} · {{item.sec.title}}<small v-if="multiResult&&item.sec.source_file" class="source-file">{{item.sec.source_file}}</small></span>
+        <span>{{String(item.sec.index).padStart(2,"0")}} {{item.sec.title}}<small v-if="multiResult&&item.sec.source_file" class="source-file">{{item.sec.source_file}}</small></span>
         <el-tag size="small" :type="secStatusType[item.sec.status]">{{item.sec.status_label}}</el-tag>
        </div>
        <FormatChanges v-if="formatGroups.has(item.sec.id)" :finding="formatGroups.get(item.sec.id)!.finding" :has-preview="hasPreview"
         @locate="focusFormatRow(item.sec.id,$event)" @preview="previewRisk(item.sec.id,formatGroups.get(item.sec.id)!.index)"/>
        <button v-for="entry in previewRows.get(item.sec.id+'/section')" :key="'section-'+entry.index" class="preview-risk" @click="previewRisk(item.sec.id,entry.index)">
-        <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
+        <b>{{sevLabel[entry.finding.severity]}}｜查看原页</b>{{entry.finding.message}}
        </button>
       </div>
       <div v-else class="v-item" :data-vkey="item.key">
@@ -1269,7 +1269,7 @@ function assetUrl(url:string){return url;}
         </div>
        </div>
        <button v-for="entry in previewRows.get(item.sec.id+'/'+item.ri)" :key="'risk-'+entry.index" class="preview-risk" @click="previewRisk(item.sec.id,entry.index)">
-        <b>{{sevLabel[entry.finding.severity]}} · 查看原页</b>{{entry.finding.message}}
+        <b>{{sevLabel[entry.finding.severity]}}｜查看原页</b>{{entry.finding.message}}
        </button>
       </div>
      </template>

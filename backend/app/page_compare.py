@@ -196,7 +196,7 @@ def text_diff(a, b, add, sheet=False):
                 msg = (x[u:v][:80] or "∅") + " → " + (y[s:t][:80] or "∅")
                 rect = (before or after)[0]
                 if rect[1] < 8 or rect[1] > 90:
-                    msg = ("页眉区域 · " if rect[1] < 8 else "页脚区域 · ") + msg
+                    msg = ("页眉区域：" if rect[1] < 8 else "页脚区域：") + msg
                 add(code, msg, before, after)
 
 
@@ -365,7 +365,7 @@ def render_html(result):
            '<style>body{font:15px sans-serif;background:#eef2f7;color:#21334b}section{display:flex;gap:12px}'
            'article{width:49%;overflow-wrap:anywhere}div{position:relative}img{width:100%;display:block}'
            'i{position:absolute;outline:1px solid #d35b08;background:#fca52833}li{overflow-wrap:anywhere}</style>',
-           f'<h1>LibreOffice 页面对照</h1>已配对 {summary["paired"]} 页 · 复核 {summary["manual_review"]} · '
+           f'<h1>LibreOffice 页面对照</h1>已配对 {summary["paired"]} 页，复核 {summary["manual_review"]}，'
            f'提示 {summary["info"]}。含正常填写及排版变化，请结合结构检测人工核对。']
     grouped = defaultdict(list)
     for f in result["findings"]:
@@ -376,7 +376,7 @@ def render_html(result):
             page = sec[side]
             out.append('<article>')
             if page:
-                out.append(f'{escape(page["file"])} · 第 {page["page"]} 页<div>'
+                out.append(f'{escape(page["file"])}（第 {page["page"]} 页）<div>'
                            f'<img loading="lazy" src="{escape(page["url"])}">')
                 for f in grouped[sec["id"]]:
                     for x,y,w,h in f[side]:
@@ -388,6 +388,6 @@ def render_html(result):
         out.append('</section><ol>')
         for f in grouped[sec["id"]]:
             level = "复核" if f["severity"] == "manual_review" else "提示"
-            out.append(f'<li>{level} · {escape(f["label"])} · {escape(f["message"])}</li>')
+            out.append(f'<li>[{level}] {escape(f["label"])}：{escape(f["message"])}</li>')
         out.append('</ol>')
     return ''.join(out) + '</html>'
