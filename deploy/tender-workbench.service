@@ -4,7 +4,9 @@ After=network.target
 
 [Service]
 WorkingDirectory=/opt/tender-integrity-workbench
-ExecStart=/opt/tender-integrity-workbench/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --workers 1
+Environment=WEB_CONCURRENCY=2
+Environment=MAX_CONCURRENT_DETECTIONS=2
+ExecStart=/opt/tender-integrity-workbench/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=3
 
