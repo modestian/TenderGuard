@@ -44,6 +44,34 @@ class LibreOfficeDetectionTests(unittest.TestCase):
                 self.assertIn("LIBREOFFICE_PATH", str(ctx.exception))
 
 
+class FakeProc:
+    def __init__(self, result_code=0, stdout="", stderr="", timeout_times=0):
+        self.pid = 4321
+        self.returncode = None
+        self._result_code = result_code
+        self._stdout = stdout
+        self._stderr = stderr
+        self._timeout_times = timeout_times
+        self.communicate_calls = 0
+
+    def communicate(self, timeout=None):
+        self.communicate_calls += 1
+        if self._timeout_times > 0:
+            self._timeout_times -= 1
+            raise lo.subprocess.TimeoutExpired("cmd", timeout or 0)
+        self.returncode = self._result_code
+        return self._stdout, self._stderr
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.returncode = -9
+
+    def terminate(self):
+        self.returncode = -15
+
+
 class LibreOfficeConvertTests(unittest.TestCase):
     def test_convert_success_command_and_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -53,16 +81,16 @@ class LibreOfficeConvertTests(unittest.TestCase):
             out_dir = root / "out"
             captured = {}
 
-            def fake_run(cmd, **kwargs):
+            def fake_popen(cmd, **kwargs):
                 captured["cmd"] = cmd
                 captured["kwargs"] = kwargs
                 out = Path(cmd[cmd.index("--outdir") + 1])
                 out.mkdir(parents=True, exist_ok=True)
                 (out / "source.pdf").write_bytes(b"test copy")
-                return SimpleNamespace(returncode=0, stdout="", stderr="")
+                return FakeProc(0)
 
             with patch.object(lo, "find_libreoffice", return_value=Path("C:/fake/soffice.exe")):
-                with patch.object(lo.subprocess, "run", side_effect=fake_run):
+                with patch.object(lo.subprocess, "Popen", side_effect=fake_popen):
                     result = lo.render_pdf(source, out_dir)
             self.assertEqual(result, (out_dir / "source.pdf").resolve())
             self.assertTrue(result.is_file())
@@ -70,49 +98,58 @@ class LibreOfficeConvertTests(unittest.TestCase):
             self.assertIn("--headless", cmd)
             self.assertEqual(cmd[cmd.index("--convert-to") + 1], "pdf")
             self.assertTrue(any(arg.startswith("-env:UserInstallation=") for arg in cmd))
-            self.assertEqual(captured["kwargs"]["timeout"], 1800)
 
     def test_convert_failure_reports_detail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "source.xlsx"
             source.write_bytes(b"fake")
-            fake = SimpleNamespace(returncode=1, stdout="", stderr="conversion failed detail")
+            fake = FakeProc(1, stderr="conversion failed detail")
             with patch.object(lo, "find_libreoffice", return_value=Path("C:/fake/soffice.exe")):
-                with patch.object(lo.subprocess, "run", return_value=fake):
+                with patch.object(lo.subprocess, "Popen", return_value=fake):
                     with self.assertRaises(lo.LibreOfficeConversionError) as ctx:
                         lo.render_pdf(source, root / "out")
                 self.assertIn("conversion failed detail", str(ctx.exception))
 
     def test_convert_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.docx"
+            source.write_bytes(b"fake")
             with patch.object(lo, "find_libreoffice", return_value=Path("C:/fake/soffice.exe")):
-                with patch.object(lo.subprocess, "run", side_effect=lo.subprocess.TimeoutExpired("cmd", 180)):
+                with patch.object(lo.subprocess, "Popen", return_value=FakeProc(0, timeout_times=1000000)), \
+                        patch.object(lo.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
                     with self.assertRaises(lo.LibreOfficeConversionError) as ctx:
-                        lo.render_pdf(Path(tmp) / "source.docx", Path(tmp) / "out", timeout=5)
+                        lo.render_pdf(source, Path(tmp) / "out", timeout=0.05)
                 self.assertIn("超时", str(ctx.exception))
                 self.assertIn("LIBREOFFICE_TIMEOUT", str(ctx.exception))
 
     def test_render_timeout_can_be_configured(self):
+        with patch.dict(os.environ, {"LIBREOFFICE_TIMEOUT": "3600"}):
+            self.assertEqual(lo.configured_render_timeout(), 3600)
+        with patch.dict(os.environ, {"LIBREOFFICE_TIMEOUT": ""}):
+            self.assertEqual(lo.configured_render_timeout(), lo.DEFAULT_RENDER_TIMEOUT)
+
+    def test_render_cancelled_terminates_process(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "source.docx"
             source.write_bytes(b"fake")
-            out_dir = root / "out"
-            captured = {}
-
-            def fake_run(cmd, **kwargs):
-                captured["timeout"] = kwargs["timeout"]
-                out = Path(cmd[cmd.index("--outdir") + 1])
-                out.mkdir(parents=True, exist_ok=True)
-                (out / "source.pdf").write_bytes(b"pdf")
-                return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-            with patch.dict(os.environ, {"LIBREOFFICE_TIMEOUT": "3600"}):
-                with patch.object(lo, "find_libreoffice", return_value=Path("C:/fake/soffice.exe")):
-                    with patch.object(lo.subprocess, "run", side_effect=fake_run):
-                        lo.render_pdf(source, out_dir)
-            self.assertEqual(captured["timeout"], 3600)
+            proc = FakeProc(0, timeout_times=1000000)
+            class Cancelled(Exception):
+                pass
+            calls = []
+            def cancel():
+                calls.append(1)
+                if len(calls) > 1:
+                    raise Cancelled()
+            with patch.object(lo, "find_libreoffice", return_value=Path("C:/fake/soffice.exe")):
+                with patch.object(lo.subprocess, "Popen", return_value=proc), \
+                        patch.object(lo.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as kill_run:
+                    with self.assertRaises(Cancelled):
+                        lo.render_pdf(source, root / "out", cancel_check=cancel)
+            self.assertGreater(len(calls), 1)
+            if lo.sys.platform == "win32":
+                self.assertTrue(kill_run.called)
 
 
 class LibreOfficeApiTests(unittest.TestCase):
@@ -163,7 +200,7 @@ class TrialTests(unittest.TestCase):
         self.assertRegex(job_id, r"^[a-f0-9]{12}$")
         seen = []
 
-        def convert(source, target):
+        def convert(source, target, **kwargs):
             state = main.read_state(self.tenant_id, job_id)
             seen.append((state.get("stage"), state.get("progress"), state.get("message")))
             target.mkdir(exist_ok=True)
@@ -193,7 +230,7 @@ class TrialTests(unittest.TestCase):
 
     def test_visual_report_and_pages(self):
         import pymupdf
-        def convert(source, target):
+        def convert(source, target, **kwargs):
             target.mkdir(exist_ok=True)
             path = target/(source.stem+".pdf")
             with pymupdf.open() as doc:
@@ -323,7 +360,7 @@ class TrialTests(unittest.TestCase):
         from io import BytesIO
         from docx import Document
         import pymupdf
-        def convert(source,target):
+        def convert(source, target, **kwargs):
             target.mkdir(exist_ok=True)
             path = target/(source.stem+".pdf")
             with pymupdf.open() as doc:

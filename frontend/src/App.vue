@@ -101,6 +101,7 @@ const risksVisited=ref(false);
 function isRunningJob(job:any){return job?.status==="running";}
 const selectableRecentJobs=computed(()=>recentJobs.value.filter((job:any)=>!isRunningJob(job)));
 const completedRecentCount=computed(()=>selectableRecentJobs.value.length);
+const stoppedRecentCount=computed(()=>recentJobs.value.filter((job:any)=>job.status==="cancelled").length);
 const runningRecentCount=computed(()=>recentJobs.value.length-completedRecentCount.value);
 const allRecentSelected=computed(()=>selectableRecentJobs.value.length>0&&selectableRecentJobs.value.every((job:any)=>selectedJobIds.value.includes(job.job_id)));
 const smartDrag=ref<"tender"|"bid"|"">("");
@@ -351,6 +352,8 @@ function goView(view:View){
 }
 const statusMeta:Record<string,{label:string;type:any;hint:string}>={
  running:{label:"检测中",type:"primary",hint:"任务正在检测中，可继续查看其他历史记录。"},
+ cancelled:{label:"已停止",type:"info",hint:"检测已停止，可点击「继续」沿用原文件继续检测，或删除该记录。"},
+ failed:{label:"失败",type:"danger",hint:"检测失败。"},
  critical:{label:"严重风险",type:"danger",hint:"发现可能导致废标的固定内容改动，请立即逐项核对。"},
  review_required:{label:"需人工复核",type:"warning",hint:"固定文字基本一致，但存在格式、结构或增补内容差异，请人工确认。"},
  no_configured_rule_violation:{label:"未发现规则异常",type:"success",hint:"未发现模板固定内容被修改。"}
@@ -398,11 +401,15 @@ function formatTime(ts:number){
  const pad=(n:number)=>String(n).padStart(2,"0");
  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-async function loadRecentJobs(){
- recentLoading.value=true;
+async function loadRecentJobs(silent=false){
+ if(!silent)recentLoading.value=true;
  try{
   const {data}=await api.get("/smart/recent-jobs",{params:{limit:10},timeout:5000});
-  const items=Array.isArray(data?.items)?data.items:[];
+  const seen=new Set<string>();
+  const items=(Array.isArray(data?.items)?data.items:[]).filter((job:any)=>{
+   if(!job?.job_id||seen.has(job.job_id))return false;
+   seen.add(job.job_id);return true;
+  });
   if(detectJobId.value&&!items.some((job:any)=>job.job_id===detectJobId.value)){
    const local=recentJobs.value.find((job:any)=>job.job_id===detectJobId.value);
    if(local)items.unshift({...local,status:"running"});
@@ -411,7 +418,19 @@ async function loadRecentJobs(){
   const valid=new Set(selectableRecentJobs.value.map((job:any)=>job.job_id));
   selectedJobIds.value=selectedJobIds.value.filter((id:string)=>valid.has(id));
  }catch{/* 保留上一次列表 */}
- finally{recentLoading.value=false;}
+ finally{if(!silent)recentLoading.value=false;}
+}
+let stopRefreshRun=0;
+async function refreshStoppedJob(jobId:string){
+ const run=++stopRefreshRun;
+ for(let i=0;i<120;i++){
+  await loadRecentJobs(true);
+  if(run!==stopRefreshRun||smartBusy.value)return;
+  const job=recentJobs.value.find((j:any)=>j.job_id===jobId);
+  if(job&&job.status!=="running")return;
+  await new Promise(resolve=>setTimeout(resolve,1000));
+  if(run!==stopRefreshRun||smartBusy.value)return;
+ }
 }
 function addRunningJob(jobId:string,tenderFile:string,bidFiles:string[],trial:boolean,message:string){
  if(!jobId)return;
@@ -462,6 +481,10 @@ function deleteSelectedJobs(){return deleteRecentJobs([...selectedJobIds.value])
 async function openRecent(job:any){
  if(reportBusy.value||!job?.job_id)return;
  if(window.matchMedia("(max-width:960px)").matches)historyOpen.value=false;
+ if(job.status==="cancelled"){
+  smartNotice.value="该任务已停止检测，可点击「继续」沿用原文件继续检测，或点击「删除」移除记录。";
+  return;
+ }
  if(isRunningJob(job)){
   if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
   if(smartBusy.value){
@@ -511,26 +534,27 @@ function openRedetectCurrent(){
  };
  openRedetect(job);
 }
-async function startRedetect(){
- const job=redetectJob.value;
+async function startSavedJob(job:any, mode:"redetect"|"continue", trial:boolean){
  if(!job?.job_id||smartBusy.value)return;
- const trial=!!redetectTrial.value&&!!officeStatus.value?.available;
- redetectOpen.value=false;
+ const isContinue=mode==="continue";
+ const label=isContinue?"继续检测":"重新检测";
  const run=++detectRun;
  restoreRun++;reportRun++;
- smartBusy.value=true;smartNotice.value="";smartError.value="";clearReport();resetProgress("正在创建重新检测任务…");
- trialEnabled.value=trial;
+ smartBusy.value=true;smartNotice.value="";smartError.value="";clearReport();
+ resetProgress(isContinue?"正在继续检测…":"正在创建重新检测任务…");
+ const useTrial=isContinue?!!job.trial:trial;
+ trialEnabled.value=useTrial;
  if(activeView.value!=="home"){activeView.value="home";syncHistoryState("home");}
  try{
-  const {data}=await api.post(`/smart/jobs/${job.job_id}/redetect`,null,{params:{trial},timeout:30000});
-  const jobId=data?.job_id||"";
-  if(!jobId)throw new Error("后端未返回新任务编号");
+  const {data}=await api.post(`/smart/jobs/${job.job_id}/${mode}`,null,{params:isContinue?{}:{trial},timeout:30000});
+  const jobId=data?.job_id||(isContinue?job.job_id:"");
+  if(!jobId)throw new Error("后端未返回任务编号");
   if(run!==detectRun){
    api.post(`/smart/jobs/${jobId}/cancel`,null,{timeout:5000}).catch(()=>{});
    return;
   }
   smartJobId.value=jobId;detectJobId.value=jobId;setJobParam(jobId);startProgressPolling(jobId);
-  addRunningJob(jobId,job.tender_file||"",Array.isArray(job.bid_files)&&job.bid_files.length?job.bid_files:String(job.bid_file||"").split("、").filter(Boolean),trial,"正在准备重新检测…");
+  addRunningJob(jobId,job.tender_file||"",Array.isArray(job.bid_files)&&job.bid_files.length?job.bid_files:String(job.bid_file||"").split("、").filter(Boolean),useTrial,isContinue?"正在继续检测…":"正在准备重新检测…");
   while(run===detectRun&&smartBusy.value){
    await new Promise(resolve=>setTimeout(resolve,1000));
    if(run!==detectRun||!smartBusy.value)return;
@@ -540,7 +564,7 @@ async function startRedetect(){
     const {data:rep}=await api.get(`/smart/report/${jobId}`,{timeout:30000});
     if(run!==detectRun)return;
     if(smartJobId.value&&smartJobId.value!==jobId){
-     smartNotice.value="重新检测完成，结果已保存到检测历史。";
+     smartNotice.value=`${label}完成，结果已保存到检测历史。`;
      return;
     }
     await applyJobResult(jobId,rep);
@@ -549,11 +573,17 @@ async function startRedetect(){
    if(state.status==="failed"){
     stopProgressPolling();
     if(smartJobId.value&&smartJobId.value!==jobId){
-     smartNotice.value="重新检测失败："+(state.error||"未知错误");
+     smartNotice.value=`${label}失败：`+(state.error||"未知错误");
      return;
     }
     clearReport();
-    smartError.value=state.error||"重新检测失败";
+    smartError.value=state.error||`${label}失败`;
+    return;
+   }
+   if(state.status==="cancelled"){
+    stopProgressPolling();
+    if(smartJobId.value===jobId){smartBusy.value=false;clearReport();}
+    smartNotice.value="该任务已停止检测，可点击「继续」继续检测，或点击「删除」移除记录。";
     return;
    }
   }
@@ -561,14 +591,25 @@ async function startRedetect(){
   if(run!==detectRun)return;
   const detail=e?.response?.data?.detail;
   if(smartJobId.value&&smartJobId.value!==detectJobId.value){
-   smartNotice.value="重新检测失败："+(typeof detail==="string"?detail:e.message||"请稍后重试");
+   smartNotice.value=`${label}失败：`+(typeof detail==="string"?detail:e.message||"请稍后重试");
    return;
   }
   clearReport();
-  smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||"重新检测失败");
+  smartError.value=typeof detail==="string"?detail:(detail?JSON.stringify(detail):e.message||`${label}失败`);
  }finally{
   if(run===detectRun){stopProgressPolling();smartProgress.indeterminate=false;smartBusy.value=false;detectJobId.value="";void loadRecentJobs();}
  }
+}
+async function startRedetect(){
+ const job=redetectJob.value;
+ if(!job?.job_id||smartBusy.value)return;
+ const trial=!!redetectTrial.value&&!!officeStatus.value?.available;
+ redetectOpen.value=false;
+ await startSavedJob(job,"redetect",trial);
+}
+function continueStoppedJob(job:any){
+ if(smartBusy.value||historyBusy.value||!job?.job_id)return;
+ void startSavedJob(job,"continue",!!job.trial);
 }
 function stopProgressPolling(){
  progressRun++;progressPolling=false;
@@ -722,8 +763,9 @@ async function stopSmartDetect(){
  if(jobId&&/^[a-f0-9]{12}$/.test(jobId)){
   try{await api.post(`/smart/jobs/${jobId}/cancel`,null,{timeout:5000});}catch{/* 任务可能已结束或已清理 */}
  }
- smartNotice.value="已停止检测，可重新选择文件后开始检测。";
- void loadRecentJobs();
+ smartNotice.value="已停止检测，任务已保留在检测历史，可点击「继续」继续检测或「删除」移除记录。";
+ if(jobId&&/^[a-f0-9]{12}$/.test(jobId))void refreshStoppedJob(jobId);
+ else void loadRecentJobs();
 }
 async function initializeReport(){
  stackSheets.value=false;
@@ -819,6 +861,12 @@ async function restoreJobFromUrl(){
      smartBusy.value=false;
      clearReport();
      smartError.value=data.error||"智能检测失败";
+     return;
+    }
+    if(data.status==="cancelled"){
+     stopProgressPolling();
+     if(smartJobId.value===jobId){smartBusy.value=false;clearReport();}
+     smartNotice.value="该任务已停止检测，可点击「继续」沿用原文件继续检测，或点击「删除」移除记录。";
      return;
     }
    }
@@ -1078,8 +1126,8 @@ function assetUrl(url:string){return url;}
  <div class="shell-body">
   <aside id="history-sidebar" class="history-side" :class="{collapsed:!historyOpen}" aria-label="检测历史">
    <div class="history-head">
-    <div><h2>检测历史</h2><small>已完成 {{completedRecentCount}} / 10 条<template v-if="runningRecentCount">，检测中 {{runningRecentCount}} 条</template>。运行中暂不清理最早记录</small></div>
-    <button type="button" class="history-refresh" :disabled="recentLoading" title="刷新历史记录" @click="loadRecentJobs">刷新</button>
+    <div><h2>检测历史</h2><small>已完成 {{completedRecentCount-stoppedRecentCount}} / 10 条<template v-if="stoppedRecentCount">，已停止 {{stoppedRecentCount}} 条</template><template v-if="runningRecentCount">，检测中 {{runningRecentCount}} 条</template>。运行中暂不清理最早记录</small></div>
+    <button type="button" class="history-refresh" :disabled="recentLoading" title="刷新历史记录" @click="loadRecentJobs()">刷新</button>
    </div>
    <div class="history-tools">
     <label class="history-check"><input type="checkbox" :checked="allRecentSelected" :disabled="!selectableRecentJobs.length||historyBusy" @change="toggleAllRecent"> 全选</label>
@@ -1104,7 +1152,7 @@ function assetUrl(url:string){return url;}
       </span>
      </button>
      <div class="history-actions">
-      <button type="button" class="history-redetect" :disabled="smartBusy||historyBusy||isRunningJob(job)" title="复用该任务的原文件重新检测" @click="openRedetect(job)">重检</button>
+      <button type="button" class="history-redetect" :disabled="smartBusy||historyBusy||isRunningJob(job)" :title="job.status==='cancelled'?'沿用该任务已保存的原文件继续检测，不新增记录':'复用该任务的原文件重新检测'" @click="job.status==='cancelled'?continueStoppedJob(job):openRedetect(job)">{{job.status==='cancelled'?'继续':'重检'}}</button>
       <button type="button" class="history-del" :disabled="smartBusy||historyBusy||isRunningJob(job)" title="删除这条记录" @click="deleteRecentJob(job)">删除</button>
      </div>
     </div>

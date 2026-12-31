@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -136,7 +137,28 @@ def libreoffice_status():
     return {"available": True, "path": str(exe), "message": "已检测到 LibreOffice"}
 
 
-def render_pdf(source_path, out_dir, timeout=None):
+def _terminate_process(proc):
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                       capture_output=True, creationflags=CREATE_NO_WINDOW)
+    else:
+        proc.terminate()
+    try:
+        proc.communicate(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+
+
+def render_pdf(source_path, out_dir, timeout=None, cancel_check=None):
     if Path(source_path).suffix.lower() not in (".docx", ".xlsx"):
         raise ValueError("页面对照仅支持 DOCX 和 XLSX")
     if timeout is None:
@@ -170,24 +192,48 @@ def render_pdf(source_path, out_dir, timeout=None):
             str(source),
         ]
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 errors="replace",
-                timeout=timeout,
                 creationflags=CREATE_NO_WINDOW,
             )
-        except subprocess.TimeoutExpired as exc:
-            raise LibreOfficeConversionError(
-                f"LibreOffice 转换超时（{timeout} 秒）；可设置环境变量 LIBREOFFICE_TIMEOUT 调整单份转换时限"
-            ) from exc
         except OSError as exc:
             raise LibreOfficeConversionError(f"无法启动 LibreOffice：{exc}") from exc
+        started = time.monotonic()
+        cancel_error = None
+        stdout = stderr = ""
+        try:
+            while True:
+                if cancel_check is not None:
+                    try:
+                        cancel_check()
+                    except Exception as exc:
+                        cancel_error = exc
+                        _terminate_process(proc)
+                        break
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    _terminate_process(proc)
+                    raise LibreOfficeConversionError(
+                        f"LibreOffice 转换超时（{timeout} 秒）；可设置环境变量 LIBREOFFICE_TIMEOUT 调整单份转换时限"
+                    )
+                try:
+                    stdout, stderr = proc.communicate(timeout=min(0.5, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            _terminate_process(proc)
+            raise
+    if cancel_error is not None:
+        raise cancel_error
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[-500:]
+        detail = (stderr or stdout or "").strip()[-500:]
         raise LibreOfficeConversionError(f"LibreOffice 转换失败：{detail or f'退出码 {proc.returncode}'}")
     if not expected.is_file() or not expected.stat().st_size:
-        detail = (proc.stderr or proc.stdout or "").strip()[-500:]
+        detail = (stderr or stdout or "").strip()[-500:]
         raise LibreOfficeConversionError(f"LibreOffice 未生成 {extension.upper()} 文件：{detail or '无输出'}")
     return expected

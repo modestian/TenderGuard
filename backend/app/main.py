@@ -22,6 +22,7 @@ MAX_FILE=300*1024*1024
 ALLOWED={".docx",".xlsx"}
 CANCELLED=set()
 ACTIVE_JOBS=set()
+PENDING_JOBS={}
 JOBS_LOCK=threading.RLock()
 
 class JobCancelled(Exception):
@@ -71,11 +72,61 @@ def write_state(tenant_id,job_id,state):
 def report_progress(tenant_id,job_id,progress,message,stage):
     try:
         state=read_state(tenant_id,job_id)
+        if state.get("cancel_requested") or job_key(tenant_id,job_id) in CANCELLED:
+            return
         state.update(status="running",stage=stage,progress=max(0,min(99,int(round(progress)))),
                      message=message,updated_at=time.time())
         write_state(tenant_id,job_id,state)
     except Exception:
         pass
+
+
+def _cleanup_partial_outputs(folder):
+    for name in ("smart_report.json","smart_report.html"):
+        try:
+            (folder/name).unlink()
+        except OSError:
+            pass
+    for name in ("align_assets","trial"):
+        shutil.rmtree(folder/name,ignore_errors=True)
+
+
+def finalize_cancelled_job(tenant_id,job_id):
+    key=job_key(tenant_id,job_id)
+    CANCELLED.discard(key)
+    folder=job_dir(tenant_id,job_id)
+    if not folder.is_dir():
+        return
+    try:
+        state=read_state(tenant_id,job_id)
+    except Exception:
+        state={}
+    if not state.get("sources_ready"):
+        shutil.rmtree(folder,ignore_errors=True)
+        return
+    _cleanup_partial_outputs(folder)
+    finished=time.time()
+    state.pop("error",None)
+    state.update(status="cancelled",stage="cancelled",progress=0,message="已停止检测",
+                 cancel_requested=True,updated_at=finished,finished_at=finished)
+    write_state(tenant_id,job_id,state)
+
+
+async def _save_pending_cancelled_job(tenant_id,job_id,tender_upload,bid_uploads,folder,paths,names,trial=False):
+    now=time.time()
+    write_state(tenant_id,job_id,{
+        "job_id":job_id,"status":"cancelled","stage":"cancelled","progress":0,
+        "message":"已停止检测","files":1+len(paths),
+        "tender_file":tender_upload.filename,"bid_file":"、".join(names),"bid_files":names,
+        "started_at":now,"updated_at":now,"created_at":now,"finished_at":now,
+        "cancel_requested":True,"sources_ready":True,"trial":bool(trial)})
+    try:
+        await save_upload(tender_upload,paths[0])
+        for upload,path in zip(bid_uploads,paths[1:]):
+            await save_upload(upload,path)
+    except Exception:
+        shutil.rmtree(folder,ignore_errors=True)
+        raise HTTPException(409,"检测已停止")
 
 async def save_upload(upload, destination):
     suffix=Path(upload.filename or "").suffix.lower()
@@ -146,7 +197,10 @@ def validate_job_id(job_id:str):
 
 @app.post("/api/smart/jobs")
 def create_smart_job(user:dict=Depends(current_user)):
-    return {"job_id": uuid.uuid4().hex[:12]}
+    job_id=uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        PENDING_JOBS[job_key(user["id"],job_id)]=time.time()
+    return {"job_id": job_id}
 
 
 def _job_activity(state,folder):
@@ -190,7 +244,7 @@ def cleanup_extra_jobs(tenant_id):
                     state=json.loads(state_path.read_text(encoding="utf-8"))
                 except Exception:
                     state={}
-            if state.get("status")!="completed":
+            if state.get("status") not in ("completed","cancelled"):
                 shutil.rmtree(folder,ignore_errors=True)
                 CANCELLED.discard(job_key(tenant_id,folder.name))
                 removed.append(folder.name)
@@ -203,6 +257,9 @@ def cleanup_extra_jobs(tenant_id):
             shutil.rmtree(folder,ignore_errors=True)
             CANCELLED.discard(job_key(tenant_id,name))
             removed.append(name)
+        now=time.time()
+        for key in [k for k,v in PENDING_JOBS.items() if k[0]==tenant_id and now-v>3600]:
+            PENDING_JOBS.pop(key,None)
         return removed
 
 
@@ -256,6 +313,28 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
                 "kind": "excel" if ext==".xlsx" else "docx",
             }))
             continue
+        if status=="cancelled":
+            if job_key(tenant_id,folder.name) in ACTIVE_JOBS: continue
+            finished=state.get("finished_at") or state.get("updated_at") or state_path.stat().st_mtime
+            activity=_job_activity(state,folder)
+            bid_files=state.get("bid_files") or ([state.get("bid_file")] if state.get("bid_file") else [])
+            ext=Path(state.get("tender_file") or "").suffix.lower()
+            completed_items.append((activity,{
+                "job_id": state.get("job_id") or folder.name,
+                "tender_file": state.get("tender_file") or "",
+                "bid_file": state.get("bid_file") or "、".join(bid_files),
+                "bid_files": bid_files,
+                "status": "cancelled",
+                "summary": {},
+                "message": state.get("message") or "已停止检测",
+                "started_at": float(state.get("started_at") or finished),
+                "finished_at": float(finished),
+                "last_used_at": 0,
+                "has_trial": False,
+                "trial": bool(state.get("trial")),
+                "kind": "excel" if ext==".xlsx" else "docx",
+            }))
+            continue
         if status!="completed" or not (folder/"smart_report.json").is_file():
             continue
         finished=state.get("finished_at") or state.get("updated_at") or state_path.stat().st_mtime
@@ -273,11 +352,18 @@ def get_recent_jobs(limit:int=10,user:dict=Depends(current_user)):
             "finished_at": float(finished),
             "last_used_at": float(state.get("last_used_at") or 0),
             "has_trial": (folder/"trial"/"smart_report.json").is_file(),
+            "trial": bool(state.get("trial")),
             "kind": "excel" if ext==".xlsx" else "docx",
         }))
     running_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
     completed_items.sort(key=lambda item:(item[0],item[1]["job_id"]), reverse=True)
-    items=[item for _activity,item in running_items]+[item for _activity,item in completed_items[:limit]]
+    items=[]
+    seen=set()
+    for item in [item for _activity,item in running_items]+[item for _activity,item in completed_items[:limit]]:
+        if item["job_id"] in seen:
+            continue
+        seen.add(item["job_id"])
+        items.append(item)
     return {"items": items}
 
 
@@ -301,25 +387,32 @@ def delete_smart_job(job_id:str,user:dict=Depends(current_user)):
 def cancel_smart_job(job_id:str,user:dict=Depends(current_user)):
     tenant_id=user["id"]
     validate_job_id(job_id)
+    key=job_key(tenant_id,job_id)
     folder=job_dir(tenant_id,job_id)
-    if not folder.is_dir():
-        raise HTTPException(404,"任务不存在")
-    state_path=folder/"state.json"
-    if state_path.is_file():
-        try:
-            state=json.loads(state_path.read_text(encoding="utf-8"))
-        except Exception:
-            state={}
-        if state.get("status") in ("completed","failed"):
-            return {"ok":False,"status":state.get("status")}
-    CANCELLED.add(job_key(tenant_id,job_id))
-    if state_path.is_file():
-        try:
-            state=json.loads(state_path.read_text(encoding="utf-8"))
-            state.update(cancel_requested=True,updated_at=time.time())
-            write_state(tenant_id,job_id,state)
-        except Exception:
-            pass
+    with JOBS_LOCK:
+        if not folder.is_dir():
+            if PENDING_JOBS.pop(key,None) is not None:
+                CANCELLED.add(key)
+                return {"ok":True,"pending":True}
+            raise HTTPException(404,"任务不存在")
+        state_path=folder/"state.json"
+        if state_path.is_file():
+            try:
+                state=json.loads(state_path.read_text(encoding="utf-8"))
+            except Exception:
+                state={}
+            if state.get("status") in ("completed","failed"):
+                return {"ok":False,"status":state.get("status")}
+            if state.get("status")=="cancelled":
+                return {"ok":True,"status":"cancelled"}
+        CANCELLED.add(key)
+        if state_path.is_file():
+            try:
+                state=json.loads(state_path.read_text(encoding="utf-8"))
+                state.update(cancel_requested=True,message="正在停止检测…",updated_at=time.time())
+                write_state(tenant_id,job_id,state)
+            except Exception:
+                pass
     return {"ok":True}
 
 @app.get("/api/smart/jobs/{job_id}")
@@ -329,7 +422,7 @@ def get_smart_job(job_id:str,user:dict=Depends(current_user)):
     state=read_state(tenant_id,job_id)
     started=state.get("started_at") or state.get("created_at") or time.time()
     finished=state.get("finished_at")
-    end=finished if finished and state.get("status") in ("completed","failed") else time.time()
+    end=finished if finished and state.get("status") in ("completed","failed","cancelled") else time.time()
     return {
         "job_id": state.get("job_id",job_id),
         "status": state.get("status","running"),
@@ -416,7 +509,7 @@ def compare_documents(tenant_id, job_id, sources, filenames, trial):
                 report_progress(tenant_id, job_id, 28 + 40*(index-1)/total,
                                 f"正在调用 LibreOffice 渲染第 {index}/{total} 份文件：{name}（大文件可能较慢，请保持页面和后端运行）", "render")
                 try:
-                    paths.append(render_pdf(source, target))
+                    paths.append(render_pdf(source, target, cancel_check=lambda: check_cancelled(tenant_id, job_id)))
                 except LibreOfficeError as exc:
                     raise ValueError(f"{name} 渲染失败：{exc}") from exc
                 check_cancelled(tenant_id, job_id)
@@ -588,13 +681,18 @@ def run_redetect_job(tenant_id, job_id, source_paths, filenames, trial):
         paths=[]
         for source in source_paths:
             destination=folder/Path(source).name
-            shutil.copy2(source,destination)
+            if Path(source).resolve()!=destination.resolve():
+                shutil.copy2(source,destination)
             paths.append(destination)
         check_cancelled(tenant_id,job_id)
+        initial=read_state(tenant_id,job_id)
+        initial["sources_ready"]=True
+        write_state(tenant_id,job_id,initial)
         report_progress(tenant_id,job_id,2,"已载入原有文件，正在准备比对…","structure")
         if str(ROOT) not in sys.path:
             sys.path.insert(0,str(ROOT))
         result, visual=compare_documents(tenant_id,job_id,paths,filenames,trial)
+        check_cancelled(tenant_id,job_id)
         finished=time.time()
         summary=result["summary"]
         initial=read_state(tenant_id,job_id)
@@ -607,8 +705,7 @@ def run_redetect_job(tenant_id, job_id, source_paths, filenames, trial):
             "created_at":initial.get("created_at",finished),"finished_at":finished,
             "redetect_of":initial.get("redetect_of",""),"trial":bool(trial)})
     except JobCancelled:
-        CANCELLED.discard(key)
-        shutil.rmtree(folder,ignore_errors=True)
+        finalize_cancelled_job(tenant_id,job_id)
     except Exception as exc:
         finished=time.time()
         try: initial=read_state(tenant_id,job_id)
@@ -640,8 +737,8 @@ async def redetect_smart_job(job_id:str, background_tasks:BackgroundTasks, trial
         state=json.loads(state_path.read_text(encoding="utf-8"))
     except Exception:
         raise HTTPException(404,"任务状态无法读取")
-    if state.get("status")!="completed":
-        raise HTTPException(409,"仅已完成的检测记录可以重新检测")
+    if state.get("status") not in ("completed","cancelled"):
+        raise HTTPException(409,"仅已完成或已停止的检测记录可以重新检测")
     paths,names=resolve_job_sources(folder,state)
     if trial:
         status=libreoffice_status()
@@ -663,6 +760,44 @@ async def redetect_smart_job(job_id:str, background_tasks:BackgroundTasks, trial
     ACTIVE_JOBS.add(job_key(tenant_id,new_id))
     background_tasks.add_task(run_redetect_job,tenant_id,new_id,paths,names,bool(trial))
     return {"job_id":new_id,"status":"running"}
+
+
+@app.post("/api/smart/jobs/{job_id}/continue")
+async def continue_smart_job(job_id:str, background_tasks:BackgroundTasks, trial:bool|None=None, user:dict=Depends(current_user)):
+    tenant_id=user["id"]
+    validate_job_id(job_id)
+    folder=job_dir(tenant_id,job_id)
+    key=job_key(tenant_id,job_id)
+    with JOBS_LOCK:
+        if not folder.is_dir():
+            raise HTTPException(404,"任务不存在")
+        if key in ACTIVE_JOBS:
+            raise HTTPException(409,"任务正在检测，请等待完成或停止后再继续")
+        state_path=folder/"state.json"
+        if not state_path.is_file():
+            raise HTTPException(404,"任务状态不存在")
+        try:
+            state=json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            raise HTTPException(404,"任务状态无法读取")
+        if state.get("status")!="cancelled":
+            raise HTTPException(409,"仅已停止的检测记录可以继续检测")
+        paths,names=resolve_job_sources(folder,state)
+        use_trial=bool(state.get("trial")) if trial is None else bool(trial)
+        if use_trial:
+            status=libreoffice_status()
+            if not status.get("available"):
+                raise HTTPException(400,status.get("message") or "LibreOffice 不可用")
+        started=time.time()
+        state.update(status="running",stage="queued",progress=1,message="正在继续检测…",
+                     updated_at=started,cancel_requested=False,trial=use_trial)
+        state.pop("error",None)
+        state.pop("finished_at",None)
+        CANCELLED.discard(key)
+        ACTIVE_JOBS.add(key)
+        write_state(tenant_id,job_id,state)
+    background_tasks.add_task(run_redetect_job,tenant_id,job_id,paths,names,use_trial)
+    return {"job_id":job_id,"status":"running","trial":use_trial}
 
 
 @app.get("/api/smart/page/{job_id}/{document}/{number}.png")
@@ -696,21 +831,28 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
     job_id=job_id.strip() or uuid.uuid4().hex[:12]
     validate_job_id(job_id)
     key=job_key(tenant_id,job_id)
-    if key in CANCELLED:
-        CANCELLED.discard(key)
-        raise HTTPException(409,"检测已停止")
     folder=job_dir(tenant_id,job_id)
-    if folder.exists():
-        raise HTTPException(409,"任务 ID 已存在，请重试")
-    folder.mkdir(parents=True,exist_ok=False)
-    ACTIVE_JOBS.add(key)
+    with JOBS_LOCK:
+        PENDING_JOBS.pop(key,None)
+        cancelled_pending=key in CANCELLED
+        if cancelled_pending:
+            CANCELLED.discard(key)
+        if folder.exists():
+            raise HTTPException(409,"任务 ID 已存在，请重试")
+        folder.mkdir(parents=True,exist_ok=False)
+        if not cancelled_pending:
+            ACTIVE_JOBS.add(key)
+    tender_path=folder/"tender.docx"
+    paths=[folder/("bid.docx" if i==0 else f"bid_{i+1}.docx") for i in range(len(names))]
+    if cancelled_pending:
+        await _save_pending_cancelled_job(tenant_id,job_id,tender_file,bid_file,folder,[tender_path,*paths],names,bool(trial))
+        raise HTTPException(409,"检测已停止")
     started=time.time()
     try:
-        tender_path=folder/"tender.docx"
-        paths=[folder/("bid.docx" if i==0 else f"bid_{i+1}.docx") for i in range(len(names))]
         write_state(tenant_id,job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
             "message":"正在上传文件…","files":1+len(paths),
             "tender_file":tender_file.filename,"bid_file":"、".join(names),"bid_files":names,
+            "trial":bool(trial),
             "started_at":started,"updated_at":started,"created_at":started})
         _,tender_digest=await save_upload(tender_file,tender_path)
         bid_digests=[]
@@ -718,6 +860,9 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
             report_progress(tenant_id,job_id,4+6*index/len(paths),f"正在上传投标分册（{index}/{len(paths)}）…","uploading")
             _,bid_digest=await save_upload(upload,path)
             bid_digests.append(bid_digest)
+        state=read_state(tenant_id,job_id)
+        state["sources_ready"]=True
+        write_state(tenant_id,job_id,state)
         check_cancelled(tenant_id,job_id)
         meta=_source_meta([("tender",tender_file.filename,tender_digest),*[("bid",name,digest) for name,digest in zip(names,bid_digests)]])
         reuse=reuse_existing_job(tenant_id,"docx",bool(trial),meta)
@@ -726,6 +871,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
             return reuse_payload(reuse)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, tenant_id, job_id, [tender_path, *paths], [tender_file.filename, *names], trial)
+        check_cancelled(tenant_id,job_id)
         finished=time.time()
         write_state(tenant_id,job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
@@ -739,8 +885,7 @@ async def smart_word_detect(tender_file:UploadFile=File(...), bid_file:List[Uplo
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
     except JobCancelled:
-        CANCELLED.discard(key)
-        shutil.rmtree(folder,ignore_errors=True)
+        finalize_cancelled_job(tenant_id,job_id)
         raise HTTPException(409,"检测已停止")
     except HTTPException:
         shutil.rmtree(folder,ignore_errors=True)
@@ -772,25 +917,35 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
     job_id=job_id.strip() or uuid.uuid4().hex[:12]
     validate_job_id(job_id)
     key=job_key(tenant_id,job_id)
-    if key in CANCELLED:
-        CANCELLED.discard(key)
-        raise HTTPException(409,"检测已停止")
     folder=job_dir(tenant_id,job_id)
-    if folder.exists():
-        raise HTTPException(409,"任务 ID 已存在，请重试")
-    folder.mkdir(parents=True,exist_ok=False)
-    ACTIVE_JOBS.add(key)
+    with JOBS_LOCK:
+        PENDING_JOBS.pop(key,None)
+        cancelled_pending=key in CANCELLED
+        if cancelled_pending:
+            CANCELLED.discard(key)
+        if folder.exists():
+            raise HTTPException(409,"任务 ID 已存在，请重试")
+        folder.mkdir(parents=True,exist_ok=False)
+        if not cancelled_pending:
+            ACTIVE_JOBS.add(key)
+    tender_path=folder/"tender.xlsx"
+    bid_path=folder/"bid.xlsx"
+    if cancelled_pending:
+        await _save_pending_cancelled_job(tenant_id,job_id,tender_file,[bid_file],folder,[tender_path,bid_path],[bid_file.filename],bool(trial))
+        raise HTTPException(409,"检测已停止")
     started=time.time()
     try:
-        tender_path=folder/"tender.xlsx"
-        bid_path=folder/"bid.xlsx"
         write_state(tenant_id,job_id,{"job_id":job_id,"status":"running","stage":"uploading","progress":1,
             "message":"正在上传文件…","files":2,
             "tender_file":tender_file.filename,"bid_file":bid_file.filename,
+            "trial":bool(trial),
             "started_at":started,"updated_at":started,"created_at":started})
         _,tender_digest=await save_upload(tender_file,tender_path)
         report_progress(tenant_id,job_id,5,"正在上传投标工作簿…","uploading")
         _,bid_digest=await save_upload(bid_file,bid_path)
+        state=read_state(tenant_id,job_id)
+        state["sources_ready"]=True
+        write_state(tenant_id,job_id,state)
         check_cancelled(tenant_id,job_id)
         meta=_source_meta([("tender",tender_file.filename,tender_digest),("bid",bid_file.filename,bid_digest)])
         reuse=reuse_existing_job(tenant_id,"xlsx",bool(trial),meta)
@@ -799,6 +954,7 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
             return reuse_payload(reuse)
         sys.path.insert(0,str(ROOT))
         result, visual = await run_in_threadpool(compare_documents, tenant_id, job_id, [tender_path, bid_path], [tender_file.filename, bid_file.filename], trial)
+        check_cancelled(tenant_id,job_id)
         finished=time.time()
         write_state(tenant_id,job_id,{"job_id":job_id,"status":"completed","stage":"done","progress":100,
             "message":"智能比对完成","overall_status":result["status"],
@@ -812,8 +968,7 @@ async def smart_excel_detect(tender_file:UploadFile=File(...), bid_file:UploadFi
                 "report_url":f"/api/smart/report/{job_id}",
                 "html_url":f"/api/smart/report/{job_id}/html"}
     except JobCancelled:
-        CANCELLED.discard(key)
-        shutil.rmtree(folder,ignore_errors=True)
+        finalize_cancelled_job(tenant_id,job_id)
         raise HTTPException(409,"检测已停止")
     except HTTPException:
         shutil.rmtree(folder,ignore_errors=True)
